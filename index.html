@@ -86,19 +86,22 @@
   <button class="btn ghost" id="view">重置视角</button>
 </div>
 
-<script type="importmap">
-{
-  "imports": {
-    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
-    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+<!-- UMD 全局版 three.js：不依赖 importmap，兼容 iOS 全版本（含 <16.4） -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<div id="loaderr" style="display:none;position:fixed;inset:0;z-index:99;background:#1a1a2e;color:#fff;font-family:sans-serif;padding:24px;line-height:1.6;">
+  <h3>加载失败</h3>
+  <p>无法加载 three.js（请检查网络是否能访问 cdn.jsdelivr.net）。</p>
+  <p id="loaderr-msg" style="color:#f99;font-size:13px;"></p>
+</div>
+<script>
+  if (!window.THREE) {
+    document.getElementById('loaderr').style.display = 'block';
+    document.getElementById('loaderr-msg').textContent = 'THREE 未定义';
   }
-}
 </script>
 
-<script type="module">
-import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-
+<script>
 // ---------- 基础场景 ----------
 const app = document.getElementById('app');
 const scene = new THREE.Scene();
@@ -113,7 +116,7 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 app.appendChild(renderer.domElement);
 
-const controls = new OrbitControls(camera, renderer.domElement);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.12;
 controls.enablePan = false;
