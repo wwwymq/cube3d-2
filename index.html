@@ -32,28 +32,29 @@
   .btn.on { background: linear-gradient(135deg, #3ddc97, #2bb673); }
   .btn:disabled { opacity: .45; cursor: not-allowed; }
 
-  .hint {
-    position: fixed; top: 44px; left: 50%; transform: translateX(-50%);
-    color: #aab; font-size: 12px; z-index: 10; opacity: .75; text-align: center;
-    width: min(520px, calc(100% - 170px));
-    padding: 0 12px;
-    line-height: 1.4;
+  .topbar {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    padding: 8px 16px 8px;
+    background: rgba(20, 22, 40, 0.72); backdrop-filter: blur(10px);
+    border-bottom: 1px solid rgba(255,255,255,.08);
   }
-
-  .title {
-    position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
-    color: #e8e8ff; font-size: 15px; letter-spacing: 1px; z-index: 10;
-    text-shadow: 0 2px 8px rgba(0,0,0,.5); opacity: .9;
+  .topbar .title {
+    color: #e8e8ff; font-size: 15px; letter-spacing: 1px;
+    text-shadow: 0 2px 8px rgba(0,0,0,.5); opacity: .9; white-space: nowrap;
   }
-  .stats {
-    position: fixed; top: 18px; right: 18px; z-index: 10;
-    display: flex; gap: 8px; color: #cdd; font-size: 13px;
+  .topbar .hint {
+    color: #aab; font-size: 12px; opacity: .8; text-align: center;
+    width: 100%; line-height: 1.4;
   }
-  .stats .chip {
-    background: rgba(20,22,40,.6); padding: 6px 12px; border-radius: 8px;
+  .topbar .stats {
+    display: flex; gap: 10px; color: #cdd; font-size: 13px; white-space: nowrap;
+  }
+  .topbar .chip {
+    background: rgba(0,0,0,.28); padding: 5px 12px; border-radius: 8px;
     border: 1px solid rgba(255,255,255,.08); min-width: 64px; text-align: center;
   }
-  .stats .chip b { color: #8af; font-variant-numeric: tabular-nums; }
+  .topbar .chip b { color: #8af; font-variant-numeric: tabular-nums; }
   .record-bar {
     position: fixed; left: 50%; bottom: 54px; transform: translateX(-50%);
     z-index: 10; box-sizing: border-box;
@@ -70,11 +71,13 @@
 </head>
 <body>
 <div id="app"></div>
-<div class="title">3D 三阶魔方</div>
-<div class="hint">左键/单指在魔方表面拖动转动某一层 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放</div>
-<div class="stats">
-  <div class="chip">时间 <b id="time">00:00</b></div>
-  <div class="chip">步数 <b id="moves">0</b></div>
+<div class="topbar">
+  <div class="title">3D 三阶魔方</div>
+  <div class="hint">左键/单指在魔方表面拖动转动某一层 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放</div>
+  <div class="stats">
+    <div class="chip">时间 <b id="time">00:00</b></div>
+    <div class="chip">步数 <b id="moves">0</b></div>
+  </div>
 </div>
 
 <textarea class="record-bar" id="recordBar" readonly title="操作记录序列">暂无操作</textarea>
@@ -1163,8 +1166,29 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x1a1a2e);
 
 const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
-const CAMERA_START = new THREE.Vector3(5, 5, 7);
-camera.position.copy(CAMERA_START);
+const CAMERA_DIR = new THREE.Vector3(5, 5, 7).normalize(); // 固定视角方向
+const CAMERA_START = CAMERA_DIR.clone();
+
+// 自适应：根据屏幕宽高比调整相机距离，保证魔方（含余量）完整可见
+function fitCamera() {
+  const aspect = window.innerWidth / window.innerHeight;
+  camera.aspect = aspect;
+  const fov = camera.fov * Math.PI / 180;
+  const topbarH = 96; // 顶部栏三行占用高度，避免魔方被遮挡
+  const availH = Math.max(window.innerHeight - topbarH, 1);
+  const half = 2.3; // 魔方半边长 + 余量
+  const distV = half / Math.tan(fov / 2);
+  const distH = half / (Math.tan(fov / 2) * aspect);
+  // 垂直方向以"可用高度"为准，让魔方在留出顶部栏后仍完整可见
+  const distV_avail = (half * window.innerHeight / availH) / Math.tan(fov / 2);
+  const dist = Math.max(distV, distH, distV_avail) * 1.3;
+  camera.position.copy(CAMERA_DIR).multiplyScalar(dist);
+  controls.minDistance = dist * 0.55;
+  controls.maxDistance = dist * 2.2;
+  camera.updateProjectionMatrix();
+  controls.target.set(0, 0, 0);
+  controls.update();
+}
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -1177,9 +1201,9 @@ controls.dampingFactor = 0.12;
 controls.enablePan = false;
 controls.minDistance = 5;
 controls.maxDistance = 18;
-// 触摸：单指交给魔方转层逻辑（touches.ONE 设为 null 让 OrbitControls 不处理单指），
+// 触摸：单指默认交 OrbitControls 转视角（命中魔方时由交互逻辑临时禁用 controls 改转层），
 // 双指由 OrbitControls 处理旋转+缩放
-controls.touches = { ONE: null, TWO: THREE.TOUCH.DOLLY_ROTATE };
+controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_ROTATE };
 
 scene.add(new THREE.AmbientLight(0xffffff, 0.85));
 const dir1 = new THREE.DirectionalLight(0xffffff, 0.9); dir1.position.set(6, 10, 8); scene.add(dir1);
@@ -1534,6 +1558,8 @@ function animate() {
   controls.update();
   renderer.render(scene, camera);
 }
+
+fitCamera(); // 启动时按屏幕宽度自适应缩放
 animate();
 
 // ---------- 按钮功能 ----------
@@ -1622,16 +1648,13 @@ document.getElementById('reset').addEventListener('click', () => {
 });
 
 document.getElementById('view').addEventListener('click', () => {
-  camera.position.copy(CAMERA_START);
-  controls.target.set(0,0,0);
-  controls.update();
+  fitCamera();
 });
 
 // ---------- 自适应 ----------
 window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  fitCamera();
 });
 </script>
 </body>
