@@ -11,49 +11,77 @@
   canvas { display: block; touch-action: none; }
 
   .panel {
-    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
-    display: flex; gap: 10px; flex-wrap: wrap; justify-content: center;
-    padding: 10px 14px; border-radius: 14px;
+    position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+    display: flex; gap: 4px; flex-wrap: nowrap; justify-content: center;
+    padding: 5px 6px; border-radius: 12px;
     background: rgba(20, 22, 40, 0.72); backdrop-filter: blur(10px);
     box-shadow: 0 8px 30px rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.08);
     z-index: 10;
+    width: min(640px, calc(100% - 24px));
   }
   .btn {
     border: none; outline: none; cursor: pointer; color: #fff;
-    padding: 10px 16px; border-radius: 10px; font-size: 14px; font-weight: 600;
+    padding: 7px 10px; border-radius: 8px; font-size: 12px; font-weight: 600;
     background: linear-gradient(135deg, #5b6cff, #8a4dff);
     transition: transform .08s ease, filter .15s ease; user-select: none;
+    flex: 1 1 auto; min-width: 0; white-space: nowrap;
   }
   .btn:hover { filter: brightness(1.1); }
   .btn:active { transform: scale(0.95); }
   .btn.ghost { background: rgba(255,255,255,0.10); }
+  .btn.on { background: linear-gradient(135deg, #3ddc97, #2bb673); }
   .btn:disabled { opacity: .45; cursor: not-allowed; }
+
+  .hint {
+    position: fixed; top: 44px; left: 50%; transform: translateX(-50%);
+    color: #aab; font-size: 12px; z-index: 10; opacity: .75; text-align: center;
+    width: min(520px, calc(100% - 170px));
+    padding: 0 12px;
+    line-height: 1.4;
+  }
 
   .title {
     position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
     color: #e8e8ff; font-size: 15px; letter-spacing: 1px; z-index: 10;
     text-shadow: 0 2px 8px rgba(0,0,0,.5); opacity: .9;
   }
-  .hint {
-    position: fixed; top: 44px; left: 50%; transform: translateX(-50%);
-    color: #aab; font-size: 12px; z-index: 10; opacity: .75; text-align: center;
-  }
-  .status {
+  .stats {
     position: fixed; top: 18px; right: 18px; z-index: 10;
-    color: #cdd; font-size: 13px; background: rgba(20,22,40,.6);
-    padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(255,255,255,.08);
+    display: flex; gap: 8px; color: #cdd; font-size: 13px;
   }
+  .stats .chip {
+    background: rgba(20,22,40,.6); padding: 6px 12px; border-radius: 8px;
+    border: 1px solid rgba(255,255,255,.08); min-width: 64px; text-align: center;
+  }
+  .stats .chip b { color: #8af; font-variant-numeric: tabular-nums; }
+  .record-bar {
+    position: fixed; left: 50%; bottom: 54px; transform: translateX(-50%);
+    z-index: 10; box-sizing: border-box;
+    width: min(640px, calc(100% - 24px)); height: 44px;
+    padding: 6px 12px; border-radius: 8px; resize: none;
+    background: rgba(20,22,40,.72); backdrop-filter: blur(10px);
+    border: 1px solid rgba(255,255,255,.08);
+    color: #cde; font-size: 13px; font-family: inherit; line-height: 1.4;
+    overflow: auto; outline: none; cursor: default;
+  }
+  .record-bar::-webkit-scrollbar { width: 6px; height: 6px; }
+  .record-bar::-webkit-scrollbar-thumb { background: rgba(255,255,255,.2); border-radius: 3px; }
 </style>
 </head>
 <body>
 <div id="app"></div>
 <div class="title">3D 三阶魔方</div>
-<div class="hint">左键在魔方表面拖动转动某一层 · 左键在空白处拖动旋转视角 · 滚轮缩放</div>
-<div class="status" id="status">已复原</div>
-<div id="dbg" style="position:fixed;top:70px;left:18px;z-index:20;color:#9fe;font-size:12px;background:rgba(0,0,0,.6);padding:6px 10px;border-radius:8px;max-width:60vw;white-space:pre-wrap;"></div>
+<div class="hint">左键/单指在魔方表面拖动转动某一层 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放</div>
+<div class="stats">
+  <div class="chip">时间 <b id="time">00:00</b></div>
+  <div class="chip">步数 <b id="moves">0</b></div>
+</div>
+
+<textarea class="record-bar" id="recordBar" readonly title="操作记录序列">暂无操作</textarea>
 
 <div class="panel">
   <button class="btn" id="scramble">打乱</button>
+  <button class="btn ghost" id="undo">撤销</button>
   <button class="btn ghost" id="reset">复原</button>
   <button class="btn ghost" id="view">重置视角</button>
 </div>
@@ -91,7 +119,9 @@ controls.dampingFactor = 0.12;
 controls.enablePan = false;
 controls.minDistance = 5;
 controls.maxDistance = 18;
-// 默认左键转视角；命中魔方时由交互逻辑临时禁用 controls，实现左键万能
+// 触摸：单指交给魔方转层逻辑（touches.ONE 设为 null 让 OrbitControls 不处理单指），
+// 双指由 OrbitControls 处理旋转+缩放
+controls.touches = { ONE: null, TWO: THREE.TOUCH.DOLLY_ROTATE };
 
 scene.add(new THREE.AmbientLight(0xffffff, 0.85));
 const dir1 = new THREE.DirectionalLight(0xffffff, 0.9); dir1.position.set(6, 10, 8); scene.add(dir1);
@@ -150,6 +180,7 @@ for (let x = -1; x <= 1; x++) {
       );
       body.position.set(x, y, z);
       body.userData.coords = new THREE.Vector3(x, y, z);
+      body.userData.initialCoords = new THREE.Vector3(x, y, z);
       body.userData.isCubie = true;
 
       for (const s of STICKER_DEFS) {
@@ -183,13 +214,7 @@ const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 const dragState = { down: false, startNDC: null, startHit: null, moved: false };
 let isRotating = false; // 动画进行中
-const dbgEl = document.getElementById('dbg');
-const dbgLines = [];
-function dbg(...a) {
-  dbgLines.push(a.join(' '));
-  if (dbgLines.length > 8) dbgLines.shift();
-  dbgEl.textContent = dbgLines.join('\n');
-}
+function dbg() {} // 调试输出已停用
 
 function setPointer(e) {
   const rect = renderer.domElement.getBoundingClientRect();
@@ -216,11 +241,25 @@ function projectDirToScreen(p0, dirWorld) {
   return new THREE.Vector2(b.x - a.x, b.y - a.y); // 与 dragVec 同为 NDC（y 向上为正），保持一致
 }
 
+// 触屏多指追踪：单指用于转魔方/转视角，双指交给 OrbitControls
+const activeTouches = new Set();
+
 renderer.domElement.addEventListener('pointerdown', (e) => {
-  if (isRotating || e.button !== 0) return; // 仅左键
+  if (isRotating) return;
+  if (e.pointerType === 'touch') {
+    activeTouches.add(e.pointerId);
+    // 第二根及以上手指：双指手势，交给 OrbitControls 处理（转视角/缩放）
+    if (activeTouches.size > 1) {
+      controls.enabled = true;
+      dragState.down = false;
+      return;
+    }
+  } else if (e.button !== 0) {
+    return; // 鼠标仅左键
+  }
   setPointer(e);
   const hit = getIntersect();
-  dbg('down hit=', !!hit, 'enabled=', controls.enabled);
+  dbg('down hit=', !!hit, 'enabled=', controls.enabled, 'type=', e.pointerType);
   if (!hit) { dragState.down = false; controls.enabled = true; return; } // 空白 -> 转视角
   // 命中魔方：捕获阶段先于 OrbitControls 设 enabled=false，
   // OrbitControls 的 onPointerDown 见 enabled===false 会直接 return，不抢事件。
@@ -288,20 +327,109 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   }
 });
 
-window.addEventListener('pointerup', () => {
+function endPointer(e) {
+  if (e && e.pointerType === 'touch') activeTouches.delete(e.pointerId);
   dragState.down = false;
-  controls.enabled = true; // 恢复视角控制
-});
+  if (activeTouches.size === 0) controls.enabled = true; // 恢复视角控制
+}
+window.addEventListener('pointerup', endPointer);
+window.addEventListener('pointercancel', endPointer);
+
+// ---------- 计时 / 步数 / 操作记录 ----------
+const timeEl = document.getElementById('time');
+const movesEl = document.getElementById('moves');
+const recordBar = document.getElementById('recordBar');
+
+let moveCount = 0;
+const history = []; // 每步 {label, t}
+let timer = { running: false, start: 0, elapsed: 0, id: null };
+
+const AXIS_NAME = { '1,0,0': 'X', '-1,0,0': 'X′', '0,1,0': 'Y', '0,-1,0': 'Y′', '0,0,1': 'Z', '0,0,-1': 'Z′' };
+function axisKey(a) { return `${Math.round(a.x)},${Math.round(a.y)},${Math.round(a.z)}`; }
+
+// 标准魔方记号：轴始终为 +X/+Y/+Z，layer∈{-1,0,1}，sign∈{±1}
+// 约定：sign>0 绕 +axis 旋转（从该轴正向看为逆时针）；据此映射 WCA 面记号与顺/逆
+const NOTATION = {
+  X: { 1: { 1: 'R',  '-1': "R'" },  '-1': { 1: "L'", '-1': 'L' }, 0: { 1: "M'", '-1': 'M' } },
+  Y: { 1: { 1: 'U',  '-1': "U'" },  '-1': { 1: "D'", '-1': 'D' }, 0: { 1: "E'", '-1': 'E' } },
+  Z: { 1: { 1: 'F',  '-1': "F'" },  '-1': { 1: "B'", '-1': 'B' }, 0: { 1: "S'", '-1': 'S' } },
+};
+function notationOf(axis, layer, sign) {
+  const an = axisKey(axis) === '1,0,0' ? 'X' : axisKey(axis) === '0,1,0' ? 'Y' : 'Z';
+  const s = sign > 0 ? 1 : -1;
+  return (NOTATION[an][String(layer)] && NOTATION[an][String(layer)][String(s)]) || `${an}${layer}${s > 0 ? '' : "'"}`;
+}
+
+function fmtTime(ms) {
+  const s = Math.floor(ms / 1000);
+  const m = Math.floor(s / 60);
+  return `${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+function tickTimer() {
+  timeEl.textContent = fmtTime(timer.elapsed + (timer.running ? performance.now() - timer.start : 0));
+}
+function startRun() {
+  if (timer.running) return;
+  timer.running = true;
+  timer.start = performance.now();
+  if (!timer.id) timer.id = setInterval(tickTimer, 250);
+}
+function stopRun() {
+  if (timer.running) {
+    timer.elapsed += performance.now() - timer.start;
+    timer.running = false;
+  }
+  tickTimer();
+}
+function resetRun() {
+  stopRun();
+  timer.elapsed = 0;
+  timeEl.textContent = '00:00';
+}
+function updateRecordBar() {
+  if (!history.length) {
+    recordBar.value = '暂无操作';
+    return;
+  }
+  // 显示所有步骤，空格分隔，框内滚动查看
+  recordBar.value = history.map(h => h.label).join(' ');
+  // 自动滚动到末尾
+  recordBar.scrollTop = recordBar.scrollHeight;
+  if (recordBar.scrollHeight <= recordBar.clientHeight) {
+    recordBar.scrollLeft = recordBar.scrollWidth;
+  }
+}
+
+function addHistory(axis, layer, sign) {
+  moveCount++;
+  movesEl.textContent = moveCount;
+  const label = notationOf(axis, layer, sign);
+  history.push({ axis: axis.clone(), layer, sign, label, t: timer.elapsed + (timer.running ? performance.now() - timer.start : 0) });
+  updateRecordBar();
+}
+
+// 撤销上一步：反向旋转并移除记录（不增加步数/计时）
+function undoLast() {
+  if (isRotating || !history.length) return;
+  const h = history.pop();
+  startLayerRotation(h.axis, h.layer, -h.sign, false);
+  updateRecordBar();
+}
 
 // ---------- 转动一层 ----------
 // 直接在 cubeGroup 局部空间对每层方块做位置/朝向插值，避免 Object3D.attach 依赖 matrixWorld 的时机问题
 let anim = null; // 当前动画
 
-function startLayerRotation(axis, layerCoord, sign) {
+function startLayerRotation(axis, layerCoord, sign, record = true) {
   if (isRotating) { dbg('skip, isRotating'); return; }
   isRotating = true;
-  setStatus('转动中…');
   dbg('startLayerRotation axis=', axis.toArray().map(v=>v.toFixed(0)).join(','), 'layer=', layerCoord, 'sign=', sign);
+
+  if (record) {
+    if (moveCount === 0) resetRun(); // 首次操作重置计时起点
+    startRun();
+    addHistory(axis, layerCoord, sign);
+  }
 
   const targetAngle = sign * Math.PI / 2;
   const moved = [];
@@ -351,37 +479,53 @@ function animate() {
 animate();
 
 // ---------- 按钮功能 ----------
-const statusEl = document.getElementById('status');
-function setStatus(t) { statusEl.textContent = t; }
-
 function checkSolved() {
-  // 判定复原：每个 cubie 都回到其初始坐标位置（每次转动均为整体可逆操作，
-  // 因此所有 cubie 归位即等价于魔方复原）
+  // 判定复原：每个 cubie 的逻辑坐标都回到初始坐标
   for (const c of cubies) {
     const p = c.userData.coords;
-    if (Math.abs(c.position.x - p.x) > 1e-3 ||
-        Math.abs(c.position.y - p.y) > 1e-3 ||
-        Math.abs(c.position.z - p.z) > 1e-3) {
+    const i = c.userData.initialCoords;
+    if (Math.abs(p.x - i.x) > 1e-3 ||
+        Math.abs(p.y - i.y) > 1e-3 ||
+        Math.abs(p.z - i.z) > 1e-3) {
       return;
     }
   }
-  setStatus('已复原 🎉');
+  stopRun(); // 复原成功停止计时
 }
+
+document.getElementById('undo').addEventListener('click', undoLast);
 
 document.getElementById('scramble').addEventListener('click', () => {
   if (isRotating) return;
-  setStatus('打乱中…');
-  const axes = [new THREE.Vector3(1,0,0), new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,1)];
+  history.length = 0;
+  moveCount = 0;
+  movesEl.textContent = '0';
+  updateRecordBar();
+  resetRun();
+  // 标准打乱：仅外层面(U/D/R/L/F/B)，不重复同一面、不连续同一轴（WCA 规则）
+  const X = new THREE.Vector3(1,0,0), Y = new THREE.Vector3(0,1,0), Z = new THREE.Vector3(0,0,1);
+  const FACES = [
+    { ai: 1, axis: Y, layer: 1,  dir: 1  }, // U
+    { ai: 1, axis: Y, layer: -1, dir: -1 }, // D
+    { ai: 0, axis: X, layer: 1,  dir: 1  }, // R
+    { ai: 0, axis: X, layer: -1, dir: -1 }, // L
+    { ai: 2, axis: Z, layer: 1,  dir: 1  }, // F
+    { ai: 2, axis: Z, layer: -1, dir: -1 }, // B
+  ];
   let count = 0;
-  const total = 20;
+  const total = 25; // 三阶官方标准步数
+  let lastFace = -1, lastAxis = -1;
   const doOne = () => {
-    if (count >= total) { setStatus('打乱完成'); checkSolved(); return; }
-    const axis = axes[Math.floor(Math.random()*3)];
-    const layer = [-1,0,1][Math.floor(Math.random()*3)];
-    const sign = Math.random() < 0.5 ? 1 : -1;
+    if (count >= total) { checkSolved(); return; }
+    let f;
+    do { f = Math.floor(Math.random() * 6); }
+    while (f === lastFace || FACES[f].ai === lastAxis); // 排除同面与同轴
+    const face = FACES[f];
+    const sign = face.dir * (Math.random() < 0.5 ? 1 : -1); // dir=标准顺，随机决定是否带 '
+    lastFace = f; lastAxis = face.ai;
     count++;
     // 直接做（不依赖动画连续），用小延迟排队
-    waitRotate(axis, layer, sign, doOne);
+    waitRotate(face.axis, face.layer, sign, doOne);
   };
   doOne();
 });
@@ -410,8 +554,13 @@ document.getElementById('reset').addEventListener('click', () => {
     c.rotation.set(0,0,0);
     c.quaternion.identity();
     c.userData.coords.set(x,y,z);
+    c.userData.initialCoords.set(x,y,z);
   }
-  setStatus('已复原');
+  history.length = 0;
+  moveCount = 0;
+  movesEl.textContent = '0';
+  updateRecordBar();
+  resetRun();
 });
 
 document.getElementById('view').addEventListener('click', () => {
