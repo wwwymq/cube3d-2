@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>3D 魔方（2-5 阶）</title>
+<title>3D 魔方（2-20 阶）</title>
 <!-- 应用版本号：每次发布递增 -->
 <meta name="app-version" content="1.1.0" />
 <style>
@@ -60,6 +60,14 @@
     min-width: 34px; text-align: center; font-size: 15px; font-weight: 700; color: #fff;
     padding: 0 4px;
   }
+  .topbar .title .stepper .val-input {
+    width: 48px; text-align: center; font-size: 15px; font-weight: 700; color: #fff;
+    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.2);
+    border-radius: 8px; padding: 4px 2px; -moz-appearance: textfield; appearance: textfield;
+  }
+  .topbar .title .stepper .val-input::-webkit-outer-spin-button,
+  .topbar .title .stepper .val-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  .topbar .title .stepper .val-input:focus { outline: none; border-color: #5b6cff; }
   .topbar .title .stepper .step {
     width: 36px; height: 34px; border: none; border-radius: 8px;
     background: rgba(255,255,255,.12); color: #fff; font-size: 18px; font-weight: 700;
@@ -101,7 +109,7 @@
   <div class="title">3D 魔方 v1.1.0
     <div class="stepper" id="orderStepper">
       <button class="step" data-delta="-1" aria-label="减少阶数">−</button>
-      <span class="val" id="orderVal">3</span>
+      <input class="val-input" id="orderVal" type="number" min="2" max="20" value="3" inputmode="numeric" />
       <button class="step" data-delta="+1" aria-label="增加阶数">+</button>
     </div>
     <span class="order-unit">阶</span>
@@ -1307,7 +1315,7 @@ function stickerDefs() {
   ];
 }
 
-let ORDER = 3; // 当前阶数（2-5）
+let ORDER = 3; // 当前阶数（2-20）
 // 逻辑坐标 i∈[0,ORDER-1] 映射到居中世界坐标（保持单位步长，让三阶与原 -1/0/1 一致）
 function worldOf(i) { return i - (ORDER - 1) / 2; }
 
@@ -1773,7 +1781,8 @@ function setOrder(n) {
   if (n > 20) n = 20;
   if (n === ORDER) return;
   ORDER = n;
-  document.getElementById('orderVal').textContent = String(ORDER);
+  const orderInput = document.getElementById('orderVal');
+  orderInput.value = String(ORDER);
   buildCube(ORDER);
   fitCamera();
   history.length = 0;
@@ -1788,6 +1797,17 @@ document.getElementById('orderStepper').addEventListener('click', (e) => {
   if (!btn) return;
   const delta = parseInt(btn.dataset.delta, 10);
   setOrder(ORDER + delta);
+});
+
+// 允许直接输入阶数（回车或失焦时生效，范围 2-20）
+const orderInputEl = document.getElementById('orderVal');
+orderInputEl.addEventListener('change', () => {
+  const v = parseInt(orderInputEl.value, 10);
+  if (Number.isFinite(v)) setOrder(v);
+  else orderInputEl.value = String(ORDER);
+});
+orderInputEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') orderInputEl.blur();
 });
 
 // ---------- 自适应 ----------
