@@ -1211,12 +1211,12 @@ const dir2 = new THREE.DirectionalLight(0xffffff, 0.45); dir2.position.set(-8, -
 
 // ---------- 构建魔方 ----------
 const FACE_COLORS = {
-  right:  0xff4d4d, // +X 红
-  left:   0xff9f1c, // -X 橙
-  up:     0xffffff, // +Y 白
-  down:   0xffe14d, // -Y 黄
-  front:  0x4dd2ff, // +Z 蓝
-  back:   0x4dff7a, // -Z 绿
+  right:  0xe53935, // +X 红
+  left:   0xff6f00, // -X 橙（深橙，避免与黄接近）
+  up:     0xf5f5f5, // +Y 白
+  down:   0xffd600, // -Y 黄
+  front:  0x1e88e5, // +Z 蓝
+  back:   0x43a047, // -Z 绿
 };
 // 内部（无贴纸）用深灰
 const INNER = 0x222233;
