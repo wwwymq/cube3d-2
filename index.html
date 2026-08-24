@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>3D 三阶魔方</title>
+<title>3D 魔方（2-5 阶）</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -42,7 +42,14 @@
   .topbar .title {
     color: #e8e8ff; font-size: 15px; letter-spacing: 1px;
     text-shadow: 0 2px 8px rgba(0,0,0,.5); opacity: .9; white-space: nowrap;
+    display: flex; align-items: center; gap: 10px;
   }
+  .topbar .title select {
+    font-family: inherit; font-size: 13px; font-weight: 600; color: #fff;
+    background: rgba(255,255,255,.10); border: 1px solid rgba(255,255,255,.15);
+    border-radius: 7px; padding: 3px 6px; outline: none; cursor: pointer;
+  }
+  .topbar .title select option { color: #222; }
   .topbar .hint {
     color: #aab; font-size: 12px; opacity: .8; text-align: center;
     width: 100%; line-height: 1.4;
@@ -72,7 +79,14 @@
 <body>
 <div id="app"></div>
 <div class="topbar">
-  <div class="title">3D 三阶魔方</div>
+  <div class="title">3D 魔方
+    <select id="orderSel" title="选择阶数">
+      <option value="2">2 阶</option>
+      <option value="3" selected>3 阶</option>
+      <option value="4">4 阶</option>
+      <option value="5">5 阶</option>
+    </select>
+  </div>
   <div class="hint">左键/单指在魔方表面拖动转动某一层 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放</div>
   <div class="stats">
     <div class="chip">时间 <b id="time">00:00</b></div>
@@ -1176,7 +1190,7 @@ function fitCamera() {
   const fov = camera.fov * Math.PI / 180;
   const topbarH = 96; // 顶部栏三行占用高度，避免魔方被遮挡
   const availH = Math.max(window.innerHeight - topbarH, 1);
-  const half = 2.3; // 魔方半边长 + 余量
+  const half = ORDER / 2 + 0.6; // 魔方半边长 + 余量（随阶数自适应，步长为 1）
   const distV = half / Math.tan(fov / 2);
   const distH = half / (Math.tan(fov / 2) * aspect);
   // 垂直方向以"可用高度"为准，让魔方在留出顶部栏后仍完整可见
@@ -1213,8 +1227,8 @@ const dir2 = new THREE.DirectionalLight(0xffffff, 0.45); dir2.position.set(-8, -
 const FACE_COLORS = {
   right:  0xe53935, // +X 红
   left:   0xff6f00, // -X 橙（深橙，避免与黄接近）
-  up:     0xf5f5f5, // +Y 白
-  down:   0xffd600, // -Y 黄
+  up:     0xffd600, // +Y 黄
+  down:   0xf5f5f5, // -Y 白
   front:  0x1e88e5, // +Z 蓝
   back:   0x43a047, // -Z 绿
 };
@@ -1237,50 +1251,74 @@ function makeMaterials(stickers) {
   ];
 }
 
-const cubieGeo = new THREE.BoxGeometry(1, 1, 1);
-const stickerGeo = new THREE.PlaneGeometry(0.86, 0.86);
-const cubies = [];        // 所有 27 个小方块
+const CELL = 0.95;             // 单个小方块边长（世界单位）
+const cubieGeo = new THREE.BoxGeometry(CELL, CELL, CELL);
+const stickerGeo = new THREE.PlaneGeometry(0.86 * CELL, 0.86 * CELL);
+const cubies = [];        // 所有小方块
 const cubeGroup = new THREE.Group();
 scene.add(cubeGroup);
 
-// 贴纸的中心偏移与朝向（明确指定，避免材质数组顺序歧义）
-const STICKER_DEFS = [
-  { key: 'px', color: FACE_COLORS.right, pos: [ 0.52, 0, 0], rot: [0,  Math.PI/2, 0] },
-  { key: 'nx', color: FACE_COLORS.left,  pos: [-0.52, 0, 0], rot: [0, -Math.PI/2, 0] },
-  { key: 'py', color: FACE_COLORS.up,    pos: [0,  0.52, 0], rot: [-Math.PI/2, 0, 0] },
-  { key: 'ny', color: FACE_COLORS.down,  pos: [0, -0.52, 0], rot: [ Math.PI/2, 0, 0] },
-  { key: 'pz', color: FACE_COLORS.front, pos: [0, 0,  0.52], rot: [0, 0, 0] },
-  { key: 'nz', color: FACE_COLORS.back,  pos: [0, 0, -0.52], rot: [0, Math.PI, 0] },
-];
+// 贴纸的中心偏移与朝向（明确指定，避免材质数组顺序歧义）；偏移随 CELL 缩放
+function stickerDefs() {
+  const o = 0.52 * CELL; // 贴纸表面偏移
+  return [
+    { key: 'px', color: FACE_COLORS.right, pos: [ o, 0, 0], rot: [0,  Math.PI/2, 0] },
+    { key: 'nx', color: FACE_COLORS.left,  pos: [-o, 0, 0], rot: [0, -Math.PI/2, 0] },
+    { key: 'py', color: FACE_COLORS.up,    pos: [0,  o, 0], rot: [-Math.PI/2, 0, 0] },
+    { key: 'ny', color: FACE_COLORS.down,  pos: [0, -o, 0], rot: [ Math.PI/2, 0, 0] },
+    { key: 'pz', color: FACE_COLORS.front, pos: [0, 0,  o], rot: [0, 0, 0] },
+    { key: 'nz', color: FACE_COLORS.back,  pos: [0, 0, -o], rot: [0, Math.PI, 0] },
+  ];
+}
 
-for (let x = -1; x <= 1; x++) {
-  for (let y = -1; y <= 1; y++) {
-    for (let z = -1; z <= 1; z++) {
-      const body = new THREE.Mesh(
-        cubieGeo,
-        new THREE.MeshStandardMaterial({ color: 0x222233, roughness: 0.6, metalness: 0.05 })
-      );
-      body.position.set(x, y, z);
-      body.userData.coords = new THREE.Vector3(x, y, z);
-      body.userData.initialCoords = new THREE.Vector3(x, y, z);
-      body.userData.isCubie = true;
+let ORDER = 3; // 当前阶数（2-5）
+// 逻辑坐标 i∈[0,ORDER-1] 映射到居中世界坐标（保持单位步长，让三阶与原 -1/0/1 一致）
+function worldOf(i) { return i - (ORDER - 1) / 2; }
 
-      for (const s of STICKER_DEFS) {
-        // 只给位于该面的外表面贴纸
-        const onFace =
-          (s.key === 'px' && x === 1) || (s.key === 'nx' && x === -1) ||
-          (s.key === 'py' && y === 1) || (s.key === 'ny' && y === -1) ||
-          (s.key === 'pz' && z === 1) || (s.key === 'nz' && z === -1);
-        if (!onFace) continue;
-        const sticker = new THREE.Mesh(
-          stickerGeo,
-          new THREE.MeshStandardMaterial({
-            color: s.color, roughness: 0.35, metalness: 0.0,
-            polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
-          })
+// 构建（或重建）魔方；清空旧方块并生成 ORDER 阶
+function buildCube(order) {
+  ORDER = order;
+  for (const c of cubies) {
+    cubeGroup.remove(c);
+    c.traverse(o => { if (o.material && o.material.dispose) o.material.dispose(); });
+  }
+  cubies.length = 0;
+
+  const defs = stickerDefs();
+  const maxI = ORDER - 1;
+  for (let x = 0; x <= maxI; x++) {
+    for (let y = 0; y <= maxI; y++) {
+      for (let z = 0; z <= maxI; z++) {
+        const body = new THREE.Mesh(
+          cubieGeo,
+          new THREE.MeshStandardMaterial({ color: 0x222233, roughness: 0.6, metalness: 0.05 })
         );
-        sticker.position.set(...s.pos);
-        sticker.rotation.set(...s.rot);
+        body.position.set(worldOf(x), worldOf(y), worldOf(z));
+        // 用对称整数坐标：3阶 {-1,0,1}，4阶 {-3,-1,1,3}，5阶 {-2,-1,0,1,2}
+        // 保证旋转后坐标仍在集合内，层过滤不会误判
+        const cx = 2 * x - maxI, cy = 2 * y - maxI, cz = 2 * z - maxI;
+        body.userData.coords = new THREE.Vector3(cx, cy, cz);
+        body.userData.initialCoords = new THREE.Vector3(cx, cy, cz);
+        body.userData.grid = new THREE.Vector3(x, y, z); // 用于重置位置
+        body.userData.initialGrid = new THREE.Vector3(x, y, z);
+        body.userData.isCubie = true;
+
+        for (const s of defs) {
+          // 只给位于该面的外表面贴纸
+          const onFace =
+            (s.key === 'px' && x === maxI) || (s.key === 'nx' && x === 0) ||
+            (s.key === 'py' && y === maxI) || (s.key === 'ny' && y === 0) ||
+            (s.key === 'pz' && z === maxI) || (s.key === 'nz' && z === 0);
+          if (!onFace) continue;
+          const sticker = new THREE.Mesh(
+            stickerGeo,
+            new THREE.MeshStandardMaterial({
+              color: s.color, roughness: 0.35, metalness: 0.0,
+              polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+            })
+          );
+          sticker.position.set(...s.pos);
+          sticker.rotation.set(...s.rot);
         sticker.userData.isSticker = true;
         body.add(sticker);
       }
@@ -1288,6 +1326,7 @@ for (let x = -1; x <= 1; x++) {
       cubeGroup.add(body);
       cubies.push(body);
     }
+  }
   }
 }
 
@@ -1429,17 +1468,28 @@ let timer = { running: false, start: 0, elapsed: 0, id: null };
 const AXIS_NAME = { '1,0,0': 'X', '-1,0,0': 'X′', '0,1,0': 'Y', '0,-1,0': 'Y′', '0,0,1': 'Z', '0,0,-1': 'Z′' };
 function axisKey(a) { return `${Math.round(a.x)},${Math.round(a.y)},${Math.round(a.z)}`; }
 
-// 标准魔方记号：轴始终为 +X/+Y/+Z，layer∈{-1,0,1}，sign∈{±1}
-// 约定：sign>0 绕 +axis 旋转（从该轴正向看为逆时针）；据此映射 WCA 面记号与顺/逆
-const NOTATION = {
-  X: { 1: { 1: 'R',  '-1': "R'" },  '-1': { 1: "L'", '-1': 'L' }, 0: { 1: "M'", '-1': 'M' } },
-  Y: { 1: { 1: 'U',  '-1': "U'" },  '-1': { 1: "D'", '-1': 'D' }, 0: { 1: "E'", '-1': 'E' } },
-  Z: { 1: { 1: 'F',  '-1': "F'" },  '-1': { 1: "B'", '-1': 'B' }, 0: { 1: "S'", '-1': 'S' } },
-};
+// 通用记号：轴为 +X/+Y/+Z，layer∈[0,ORDER-1]，sign∈{±1}
+// 约定：sign>0 绕 +axis 旋转（从该轴正向看为逆时针）
+// 层记号：最外层→R/L/U/D/F/B；次外层→r/l/u/d/f/b（宽层风格）；其余中间层→轴名+层号；
+//         唯一中层（3 阶）用 M/E/S。
+const FACE_OUT = { '1,0,0': ['L', 'R'], '0,1,0': ['D', 'U'], '0,0,1': ['B', 'F'] }; // [负向最外层, 正向最外层]
+const FACE_WIDE = { '1,0,0': ['l', 'r'], '0,1,0': ['d', 'u'], '0,0,1': ['b', 'f'] };
+const SLICE = { '1,0,0': 'M', '0,1,0': 'E', '0,0,1': 'S' };
 function notationOf(axis, layer, sign) {
   const an = axisKey(axis) === '1,0,0' ? 'X' : axisKey(axis) === '0,1,0' ? 'Y' : 'Z';
-  const s = sign > 0 ? 1 : -1;
-  return (NOTATION[an][String(layer)] && NOTATION[an][String(layer)][String(s)]) || `${an}${layer}${s > 0 ? '' : "'"}`;
+  const ak = axisKey(axis);
+  const s = sign > 0 ? '' : "'";
+  const maxAbs = ORDER - 1;
+  const absLayer = Math.abs(layer);
+  // 外层
+  if (absLayer === maxAbs) return FACE_OUT[ak][layer > 0 ? 1 : 0] + s;
+  // 次外层（宽层）
+  if (absLayer === maxAbs - 2) return FACE_WIDE[ak][layer > 0 ? 1 : 0] + s;
+  // 唯一中层（仅奇数阶）
+  if (absLayer === 0) return (maxAbs === 2 ? SLICE[ak] : `${an}0`) + s;
+  // 其余中间层：用从 0 开始的层号
+  const layerIdx = (layer + maxAbs) / 2;
+  return `${an}${layerIdx}${s}`;
 }
 
 function fmtTime(ms) {
@@ -1505,6 +1555,14 @@ let anim = null; // 当前动画
 function startLayerRotation(axis, layerCoord, sign, record = true) {
   if (isRotating) { dbg('skip, isRotating'); return; }
   isRotating = true;
+
+  // 规范化：统一用正方向轴（+X/+Y/+Z）与 layer∈[0,ORDER-1]，避免同一物理层出现两种记号
+  const an = axisKey(axis);
+  if (an === '-1,0,0' || an === '0,-1,0' || an === '0,0,-1') {
+    axis = axis.clone().negate();
+    sign = -sign;
+    layerCoord = -layerCoord;
+  }
   dbg('startLayerRotation axis=', axis.toArray().map(v=>v.toFixed(0)).join(','), 'layer=', layerCoord, 'sign=', sign);
 
   if (record) {
@@ -1559,6 +1617,7 @@ function animate() {
   renderer.render(scene, camera);
 }
 
+buildCube(3); // 默认构建三阶
 fitCamera(); // 启动时按屏幕宽度自适应缩放
 animate();
 
@@ -1588,16 +1647,17 @@ document.getElementById('scramble').addEventListener('click', () => {
   resetRun();
   // 标准打乱：仅外层面(U/D/R/L/F/B)，不重复同一面、不连续同一轴（WCA 规则）
   const X = new THREE.Vector3(1,0,0), Y = new THREE.Vector3(0,1,0), Z = new THREE.Vector3(0,0,1);
+  const maxCoord = ORDER - 1;
   const FACES = [
-    { ai: 1, axis: Y, layer: 1,  dir: 1  }, // U
-    { ai: 1, axis: Y, layer: -1, dir: -1 }, // D
-    { ai: 0, axis: X, layer: 1,  dir: 1  }, // R
-    { ai: 0, axis: X, layer: -1, dir: -1 }, // L
-    { ai: 2, axis: Z, layer: 1,  dir: 1  }, // F
-    { ai: 2, axis: Z, layer: -1, dir: -1 }, // B
+    { ai: 1, axis: Y, layer:  maxCoord, dir: 1  }, // U
+    { ai: 1, axis: Y, layer: -maxCoord, dir: -1 }, // D
+    { ai: 0, axis: X, layer:  maxCoord, dir: 1  }, // R
+    { ai: 0, axis: X, layer: -maxCoord, dir: -1 }, // L
+    { ai: 2, axis: Z, layer:  maxCoord, dir: 1  }, // F
+    { ai: 2, axis: Z, layer: -maxCoord, dir: -1 }, // B
   ];
   let count = 0;
-  const total = 25; // 三阶官方标准步数
+  const total = 20 + ORDER * 3; // 阶数越高步数越多
   let lastFace = -1, lastAxis = -1;
   const doOne = () => {
     if (count >= total) { checkSolved(); return; }
@@ -1630,15 +1690,13 @@ function waitRotate(axis, layer, sign, cb) {
 
 document.getElementById('reset').addEventListener('click', () => {
   if (isRotating) return;
-  // 直接重置到初始状态
-  let i = 0;
-  for (let x=-1;x<=1;x++) for (let y=-1;y<=1;y++) for (let z=-1;z<=1;z++) {
-    const c = cubies[i++];
-    c.position.set(x,y,z);
-    c.rotation.set(0,0,0);
+  // 直接重置到初始状态（恢复每个方块到其 initialGrid / initialCoords）
+  for (const c of cubies) {
+    const g = c.userData.initialGrid;
+    c.position.set(worldOf(g.x), worldOf(g.y), worldOf(g.z));
+    c.rotation.set(0, 0, 0);
     c.quaternion.identity();
-    c.userData.coords.set(x,y,z);
-    c.userData.initialCoords.set(x,y,z);
+    c.userData.coords.copy(c.userData.initialCoords);
   }
   history.length = 0;
   moveCount = 0;
@@ -1648,6 +1706,18 @@ document.getElementById('reset').addEventListener('click', () => {
 });
 
 document.getElementById('view').addEventListener('click', () => {
+  fitCamera();
+});
+
+// ---------- 版本（阶数）切换 ----------
+document.getElementById('orderSel').addEventListener('change', (e) => {
+  if (isRotating) { e.target.value = String(ORDER); return; } // 动画中忽略
+  buildCube(parseInt(e.target.value, 10));
+  history.length = 0;
+  moveCount = 0;
+  movesEl.textContent = '0';
+  updateRecordBar();
+  resetRun();
   fitCamera();
 });
 
