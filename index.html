@@ -1845,14 +1845,53 @@ window.addEventListener('resize', () => {
     if (_avMeta && _avSpan) _avSpan.textContent = 'v' + _avMeta.getAttribute('content');
   } catch (eAv) {}
   var KEY = 'rubik_state_v1';
+
+  // ===== 持久化后端抽象 =====
+  // 普通浏览器：localStorage。
+  // App Inventor 的 WebView 直接以 file:// 打开本资源时，localStorage 在部分 Android / WebView
+  // 版本下会被禁用或清空，导致进度无法持久化。此时改用 WebViewString 桥接：
+  //   - 保存：window.AppInventor.setWebViewString(json) → 触发 App 端 WebViewStringChange → 写入 TinyDB
+  //   - 读取：window.AppInventor.getWebViewString()（App 在 Screen.Initialize 中先从 TinyDB 读出并写入）
+  // 这样同一份 index.html 在浏览器与 App Inventor 中都能工作，无需改动业务代码。
+  function getBackend() {
+    try {
+      if (typeof window.AppInventor !== 'undefined' && window.AppInventor &&
+          typeof window.AppInventor.setWebViewString === 'function') {
+        return 'appinventor';
+      }
+    } catch (e) {}
+    return 'localStorage';
+  }
+  var BACKEND = getBackend();
+  function rawGet() {
+    try {
+      if (BACKEND === 'appinventor') {
+        var s = window.AppInventor.getWebViewString();
+        return (typeof s === 'string') ? s : '';
+      }
+      return localStorage.getItem(KEY) || '';
+    } catch (e) { return ''; }
+  }
+  function rawSet(s) {
+    try {
+      if (BACKEND === 'appinventor') { window.AppInventor.setWebViewString(s); return; }
+      localStorage.setItem(KEY, s);
+    } catch (e) {}
+  }
+  function rawRemove() {
+    try {
+      if (BACKEND === 'appinventor') { window.AppInventor.setWebViewString(''); return; }
+      localStorage.removeItem(KEY);
+    } catch (e) {}
+  }
+
   function R(n) { return Math.round(n * 1e4) / 1e4; }
   function safeGet() {
-    try { var s = localStorage.getItem(KEY); return s ? JSON.parse(s) : null; }
-    catch (e) { return null; }
+    var s = rawGet();
+    if (!s) return null;
+    try { return JSON.parse(s); } catch (e) { return null; }
   }
-  function clearSave() {
-    try { localStorage.removeItem(KEY); } catch (e) {}
-  }
+  function clearSave() { rawRemove(); }
   function hasGlobals() {
     return typeof cubies !== 'undefined' && cubies && cubies.length &&
            typeof ORDER !== 'undefined' && typeof camera !== 'undefined' &&
@@ -1884,14 +1923,13 @@ window.addEventListener('resize', () => {
           };
         })
       };
-      localStorage.setItem(KEY, JSON.stringify(st));
+      rawSet(JSON.stringify(st));
     } catch (e) { /* 隐私模式 / 配额超限时静默忽略 */ }
   }
   var _t = null;
   function saveSoon() { if (_t) clearTimeout(_t); _t = setTimeout(saveState, 200); }
 
-  function restoreState() {
-    var st = safeGet();
+  function applyRestore(st) {
     if (!st || st.v !== 1) return false;
     try {
       var order = st.order;
@@ -1982,7 +2020,7 @@ window.addEventListener('resize', () => {
   if (clearBtn) {
     clearBtn.addEventListener('click', function () {
       // 直接清除，不弹确认（部分设备/预览环境无法显示 confirm 弹窗，会导致清除不执行）
-      try { localStorage.removeItem(KEY); } catch (e) {}
+      clearSave();
       // 强制解除旋转锁：否则 setOrder / reset 的 if (isRotating) return 会早退，cube 不重建
       try { if (typeof isRotating !== 'undefined') isRotating = false; } catch (e) {}
 
@@ -2033,9 +2071,22 @@ window.addEventListener('resize', () => {
   }
 
   // 启动时尝试恢复
-  var restored = false;
-  try { restored = restoreState(); } catch (e) { restored = false; }
-  if (restored) toast('已恢复上次进度');
+  function restoreState() {
+    var st = safeGet();
+    return st ? applyRestore(st) : false;
+  }
+  function startupRestore() {
+    if (restoreState()) { toast('已恢复上次进度'); return; }
+    // App Inventor：WebViewString 由 App 在 Screen.Initialize 中稍后写入，轮询等待其就绪
+    if (BACKEND === 'appinventor') {
+      var tries = 0;
+      (function poll() {
+        if (restoreState()) { toast('已恢复上次进度'); return; }
+        if (++tries < 24) setTimeout(poll, 150); // 最多约 3.6s
+      })();
+    }
+  }
+  startupRestore();
   window.__rubikSave = saveState;
   window.__rubikRestore = restoreState;
   window.__rubikClearSave = clearSave;

@@ -12,7 +12,7 @@
 - **重置视角**：将相机重置为默认方向并自动适配屏幕（任意阶数/朝向均完整可见）。
 - **背景颜色**：底部"背景"按钮内置取色器，实时更改场景背景。
 - **操作记录**：底部显示当前操作序列、用时与步数。
-- **进度自动存档 / 恢复**：基于 `localStorage`（key `rubik_state_v1`），自动保存阶数、背景色、步数、用时、历史操作、相机位置与朝向、每个方块的位置/朝向；下次打开自动恢复，并在旋转/切阶/复原/改背景/页面隐藏时落盘。
+- **进度自动存档 / 恢复**：基于 `localStorage`（key `rubik_state_v1`），自动保存阶数、背景色、步数、用时、历史操作、相机位置与朝向、每个方块的位置/朝向；下次打开自动恢复，并在旋转/切阶/复原/改背景/页面隐藏时落盘。在 App Inventor 的 WebView 中 `localStorage` 失效时，会自动改用 WebViewString 桥接（见下文「在 App Inventor 中使用」）。
 - **清除存档**：底部"清除存档"按钮，一键清掉本地进度并重置为干净的 3 阶已复原状态（不弹确认框，适配无法显示 confirm 的预览环境）。
 
 ## 使用
@@ -49,9 +49,33 @@ python3 -m http.server 8123
 - 每个 cubie 为一个 `BoxGeometry`，表面贴 `PlaneGeometry` 彩色贴纸；贴纸间距露出近黑底色（`0x080808`）形成网格黑边。
 - `fitCamera` 动态测量顶部栏与底部面板的真实占高（含安全区），反推相机后退距离，并动态设置 `near/far` 防止高阶被远裁剪面截断。
 - 阶数切换时重建魔方并重置记录/计时。
-- 存档：新增独立脚本块，包装 `setOrder` / `finishRotation` 在每次变更后落盘；启动时 `restoreState()` 尝试恢复，恢复失败则回到默认状态。
+- 存档：新增独立脚本块，包装 `setOrder` / `finishRotation` 在每次变更后落盘；启动时 `restoreState()` 尝试恢复，恢复失败则回到默认状态。持久化层（`rawGet/rawSet/rawRemove`）会优先检测 `window.AppInventor`：存在则使用 WebViewString 桥接，否则回退 `localStorage`，业务代码无需区分。
 
 ## 文件结构
 
 - `index.html`：全部 HTML/CSS/JS 与 three.js 库（内联），单文件即可运行。
 - `README.md`：本说明文档。
+
+## 在 App Inventor 中使用
+
+App Inventor 的 **WebViewer** 以 `file://` 方式直接打开资源里的 `index.html` 时，Android WebView 上的 `localStorage` 经常被禁用或每次启动清空，导致「进度自动存档」失效。本项目的 `index.html` 已内置兼容：**检测到 `window.AppInventor` 时，自动改用 WebViewString 桥接**，由 App 端负责把状态真正落地到手机存储。
+
+### App 端需要做的三件事
+
+1. **把 `index.html` 放进资源（Assets）**，用 WebViewer 打开（`WebViewer1.HomeUrl = "file:///android_asset/index.html"` 或直接选资源文件）。
+2. **Screen1.Initialize**：从 TinyDB 读出上次的状态并写入 WebViewString，供页面启动后读回：
+   ```
+   TinyDB1.StoreToString  →  value (可能为空)
+   set WebViewer1.WebViewString = value
+   ```
+3. **WebViewer1.WebViewStringChange**：页面每次保存都会改写 WebViewString，在此把它写回 TinyDB 即可：
+   ```
+   when WebViewer1.WebViewStringChange(newString)
+     do TinyDB1.StoreValue("rubik_state_v1", newString)
+   ```
+
+> 说明：
+> - `WebViewString` 只是「字符串通道」，真正的持久化由 App 侧的 **TinyDB**（或你自己的数据库/文件）完成，因此关掉 App 再打开进度仍在。
+> - 不必在 `WebViewStringChange` 里再回头 `set WebViewString`，否则会与页面保存互相覆盖；只写入 TinyDB 即可。
+> - 页面启动后会轮询 `getWebViewString()` 最多约 3.6 秒，等待 App 在 `Screen.Initialize` 中写入完成，无需额外同步。
+> - 同一份 `index.html` 在普通浏览器中仍走 `localStorage`，行为不变。
