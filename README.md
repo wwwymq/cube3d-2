@@ -62,11 +62,14 @@ App Inventor 的 **WebViewer** 以 `file://` 方式直接打开资源里的 `ind
 
 ### App 端需要做的三件事
 
-1. **把 `index.html` 放进资源（Assets）**，用 WebViewer 打开（`WebViewer1.HomeUrl = "file:///android_asset/index.html"` 或直接选资源文件）。
-2. **Screen1.Initialize**：从 TinyDB 读出上次的状态并写入 WebViewString，供页面启动后读回：
+1. **把 `index.html` 放进资源（Assets）**。
+2. **Screen1.Initialize**：先把存档读出来喂给 WebViewString，再**显式指定本地页面路径** `file:///android_asset/index.html`（注意必须是完整路径，不能只写 `"index.html"`，否则 WebView 不会按 `file://` 加载资源、持久化桥接也不会生效）：
    ```
-   TinyDB1.StoreToString  →  value (可能为空)
-   set WebViewer1.WebViewString = value
+   when Screen1.Initialize
+     set WebViewer1.WebViewString to
+       TinyDB1.GetValue("rubik_state_v1", "")   // 没有存档就给空串
+     set WebViewer1.HomeUrl to
+       "file:///android_asset/index.html"
    ```
 3. **WebViewer1.WebViewStringChange**：页面每次保存都会改写 WebViewString，在此把它写回 TinyDB 即可：
    ```
