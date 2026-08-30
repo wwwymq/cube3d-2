@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.1.11" name="app-version">
+<meta content="1.1.12" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -16,7 +16,7 @@
   .panel {
     position: relative; order: 4; width: 100%;
     display: flex; gap: 4px; flex-wrap: nowrap; justify-content: center;
-    padding: 6px;
+    padding: 6px calc(6px + env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) calc(6px + env(safe-area-inset-left, 0px));
     background: #1a1c34;
     border-top: 1px solid rgba(255,255,255,0.08);
     z-index: 10;
@@ -138,7 +138,7 @@
   .record-bar::-webkit-scrollbar { width: 6px; height: 6px; }
   .record-bar::-webkit-scrollbar-thumb { background: rgba(255,255,255,.2); border-radius: 3px; }
   #vizPanel {
-    display: none; position: fixed; left: 10px; bottom: 64px; z-index: 20;
+    display: none; position: fixed; left: 10px; bottom: calc(64px + env(safe-area-inset-bottom, 0px)); z-index: 20;
     max-width: 320px; padding: 8px 10px; border-radius: 8px;
     background: rgba(10,12,28,.82); backdrop-filter: blur(8px);
     border: 1px solid rgba(120,200,255,.25);
@@ -150,7 +150,7 @@
   #vizPanel .ax { color: #ff5fb0; }
   #vizPanel .vp { color: #5fdfff; }
   .op-log {
-    position: fixed; right: 10px; bottom: 64px; z-index: 20;
+    position: fixed; right: 10px; bottom: calc(64px + env(safe-area-inset-bottom, 0px)); z-index: 20;
     width: min(380px, calc(100% - 20px)); max-height: 44vh;
     display: flex; flex-direction: column;
     background: rgba(10,12,28,.82); backdrop-filter: blur(8px);
@@ -2751,7 +2751,7 @@ function setOrder(n) {
   if (isRotating) return;
   if (!Number.isFinite(n) || n < 2) n = 2;
   if (MODE === 'mega') {
-    if (n > 8) n = 8;                 // 五魔方支持 2–8 阶
+    if (n > 10) n = 10;                // 五魔方支持 2–10 阶
     if (n === MEGA_ORDER) return;
     MEGA_ORDER = n;
   } else {
@@ -2798,7 +2798,16 @@ document.getElementById('schemeSwitch').addEventListener('click', (e) => {
   if (name === MEGA_SCHEME_NAME || isRotating) return;
   MEGA_SCHEME_NAME = name;
   document.querySelectorAll('#schemeSwitch .mode-btn').forEach(b => b.classList.toggle('active', b === btn));
-  if (MODE === 'mega') buildPuzzle();
+  if (MODE === 'mega') {
+    buildPuzzle();   // 应用新配色并复原
+    // 切换配色等同于重置：清空进度与计时（与 setMode/setOrder 一致）
+    history.length = 0;
+    moveCount = 0;
+    movesEl.textContent = '0';
+    updateRecordBar();
+    opLog.length = 0; renderOpLog();
+    resetRun();
+  }
 });
 
 // ---------- 模式切换（立方体 / 五魔方） ----------
