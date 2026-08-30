@@ -56,6 +56,28 @@
     text-shadow: 0 2px 8px rgba(0,0,0,.5); opacity: .9; white-space: nowrap;
     display: flex; align-items: center; gap: 10px;
   }
+  /* 模式选择：立方体 / 五魔方 */
+  .topbar .mode-row {
+    display: flex; align-items: center; justify-content: center;
+    width: 100%;
+  }
+  .topbar .mode-switch {
+    display: inline-flex; align-items: center; gap: 2px;
+    background: rgba(255,255,255,.10); border: 1px solid rgba(255,255,255,.15);
+    border-radius: 10px; padding: 3px; user-select: none;
+  }
+  .topbar .mode-switch .mode-btn {
+    border: none; border-radius: 8px; cursor: pointer; font-family: inherit;
+    padding: 6px 14px; font-size: 13px; font-weight: 700;
+    background: transparent; color: #cfd;
+    transition: background .15s ease, color .15s ease, transform .08s ease;
+  }
+  .topbar .mode-switch .mode-btn:hover { background: rgba(255,255,255,.12); }
+  .topbar .mode-switch .mode-btn:active { transform: scale(0.95); }
+  .topbar .mode-switch .mode-btn.active {
+    background: linear-gradient(135deg, #5b6cff, #8a4dff); color: #fff;
+  }
+  .topbar .order-row.hidden { display: none; }
   /* 阶数选择器单独成行，居中，避免和顶部系统按钮（状态栏/灵动岛区域）干涉 */
   .topbar .order-row {
     display: flex; align-items: center; justify-content: center; gap: 6px;
@@ -116,7 +138,13 @@
 <body>
 <div id="app"></div>
 <div class="topbar">
-  <div class="title">3D 魔方 <span id="appVersion">…</span></div>
+  <div class="title"><span id="modeTitle">3D 魔方</span> <span id="appVersion">…</span></div>
+  <div class="mode-row">
+    <div class="mode-switch" id="modeSwitch">
+      <button class="mode-btn active" data-mode="cube">立方体</button>
+      <button class="mode-btn" data-mode="mega">五魔方</button>
+    </div>
+  </div>
   <div class="order-row">
     <div class="stepper" id="orderStepper">
       <button aria-label="减少阶数" class="step" data-delta="-1">−</button>
@@ -1243,7 +1271,8 @@ function fitCamera() {
 
   const aspect = window.innerWidth / window.innerHeight;
   const effAspect = window.innerWidth / availH; // 去除 UI 后的有效宽高比
-  const half = ORDER / 2 + 0.6; // 魔方半边长 + 余量
+  // 立方体：半边长 + 余量；五魔方：外接球半径 + 余量
+  const half = MODE === 'mega' ? MEGA_SCALE * 1.732 + 0.3 : ORDER / 2 + 0.6;
   // 以窄边为基准并加大边距，确保任意朝向下高阶魔方都完整可见
   const base = half * 3.6 / Math.min(effAspect, 1);
 
@@ -1331,7 +1360,40 @@ function stickerDefs() {
   ];
 }
 
-let ORDER = 3; // 当前阶数（2-20）
+let ORDER = 3; // 当前阶数（2-20，仅立方体模式）
+let MODE = 'cube'; // 'cube' = 立方体 | 'mega' = 五魔方（Megaminx）
+
+// ---------- 五魔方（Megaminx）常量 ----------
+const MEGA_SCALE = 1.5;            // 整体缩放，使尺寸与 3 阶魔方相当
+const MEGA_TURN = Math.PI * 2 / 5; // 每步 72°
+// 层判定阈值：本面 11 块的 dot 为 1.0（心）/0.85（棱）/0.79（角），非本面最大 0.53
+const MEGA_LAYER_DOT = 0.70;
+const MEGA_DRAG_THRESHOLD = 0.8;   // 触发转面所需的最小世界空间拖拽距离
+// 层切偏移比例 c/rIn（外/中/外三层分界，必须 > 0.4472。
+// 0.68 时心块约占面 38%，棱块/角块宽）
+const MEGA_LAYER_RATIO = 0.68;
+const MEGA_SHRINK = 0.96;          // 每块向自身重心收缩，形成块间黑色缝隙
+const MEGA_STICKER_INSET = 0.88;   // 贴纸相对所在外表面内缩（留出黑色边框）
+const MEGA_STICKER_LIFT = 0.008;   // 贴纸沿法线抬起，避免与本体共面闪烁
+const MEGA_FACE_LABEL = ['A','B','C','D','E','F','G','H','I','J','K','L'];
+const MEGA_COLORS = [
+  0xf5f5f5, // 白
+  0xffd600, // 黄
+  0xe53935, // 红
+  0xff6f00, // 橙
+  0x1e88e5, // 蓝
+  0x43a047, // 绿
+  0x8e24aa, // 紫
+  0x00bcd4, // 青
+  0xff4081, // 粉
+  0x8bc34a, // 浅绿
+  0x795548, // 棕
+  0x9e9e9e, // 灰
+];
+let MEGA_NORMALS = [];     // 12 个面法线（空间中固定，单位向量）
+let MEGA_FACE_CENTER = []; // 12 个面心（含缩放）
+let MEGA_SHELL = null;     // 五魔方黑色十二面体外壳（切回立方体时要移除）
+
 // 逻辑坐标 i∈[0,ORDER-1] 映射到居中世界坐标（保持单位步长，让三阶与原 -1/0/1 一致）
 function worldOf(i) { return i - (ORDER - 1) / 2; }
 
@@ -1359,8 +1421,8 @@ function buildCube(order) {
         const cx = 2 * x - maxI, cy = 2 * y - maxI, cz = 2 * z - maxI;
         body.userData.coords = new THREE.Vector3(cx, cy, cz);
         body.userData.initialCoords = new THREE.Vector3(cx, cy, cz);
-        body.userData.grid = new THREE.Vector3(x, y, z); // 用于重置位置
-        body.userData.initialGrid = new THREE.Vector3(x, y, z);
+        body.userData.initialPos = body.position.clone();
+        body.userData.initialQuat = body.quaternion.clone();
         body.userData.isCubie = true;
 
         for (const s of defs) {
@@ -1390,6 +1452,311 @@ function buildCube(order) {
 }
 }
 
+// ---------- 五魔方：正十二面体几何构造 ----------
+// 生成 20 个顶点，并用「顶点 + 两个相邻顶点」确定共面 5 点的方式还原 12 个正五边形面
+function makeDodecahedron() {
+  const p = (1 + Math.sqrt(5)) / 2, ip = 1 / p;
+  const V = [];
+  for (const sx of [1, -1]) for (const sy of [1, -1]) for (const sz of [1, -1]) V.push(new THREE.Vector3(sx, sy, sz));
+  for (const a of [1, -1]) for (const b of [1, -1]) V.push(new THREE.Vector3(0, a * ip, b * p));
+  for (const a of [1, -1]) for (const b of [1, -1]) V.push(new THREE.Vector3(a * ip, b * p, 0));
+  for (const a of [1, -1]) for (const b of [1, -1]) V.push(new THREE.Vector3(a * p, 0, b * ip));
+
+  // 邻接表：距离等于棱长的两点相连
+  const edgeLen = 2 / p;
+  const adj = V.map(() => []);
+  for (let i = 0; i < V.length; i++) {
+    for (let j = i + 1; j < V.length; j++) {
+      if (Math.abs(V[i].distanceTo(V[j]) - edgeLen) < 1e-6) { adj[i].push(j); adj[j].push(i); }
+    }
+  }
+
+  const faces = [], seen = new Set();
+  for (let i = 0; i < V.length; i++) {
+    const nb = adj[i];
+    for (let a = 0; a < nb.length; a++) {
+      for (let b = a + 1; b < nb.length; b++) {
+        const nrm = new THREE.Vector3().crossVectors(
+          V[nb[a]].clone().sub(V[i]), V[nb[b]].clone().sub(V[i])
+        );
+        if (nrm.lengthSq() < 1e-12) continue;
+        nrm.normalize();
+        const d = nrm.dot(V[i]);
+        const idx = [];
+        for (let k = 0; k < V.length; k++) if (Math.abs(nrm.dot(V[k]) - d) < 1e-6) idx.push(k);
+        if (idx.length !== 5) continue;
+        const key = idx.slice().sort((x, y) => x - y).join(',');
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const center = new THREE.Vector3();
+        for (const k of idx) center.add(V[k]);
+        center.multiplyScalar(1 / 5);
+        const n = center.clone().normalize(); // 正十二面体：面心方向即面法线
+        const u = V[idx[0]].clone().sub(center).normalize();
+        const w = new THREE.Vector3().crossVectors(n, u).normalize();
+        // 按绕面心的角度排序，得到环序顶点
+        const ordered = idx.slice().sort((ka, kb) => {
+          const va = V[ka].clone().sub(center), vb = V[kb].clone().sub(center);
+          return Math.atan2(va.dot(w), va.dot(u)) - Math.atan2(vb.dot(w), vb.dot(u));
+        });
+        const midOf = (k1, k2) => V[k1].clone().add(V[k2]).multiplyScalar(0.5);
+        const vkey = (v) => v.clone().multiplyScalar(1e4).round().toArray().join(',');
+        faces.push({
+          n, center,
+          r: V[ordered[0]].distanceTo(center),                                  // 面五边形外接圆半径
+          vertDir: ordered.map(k => V[k].clone().sub(center).normalize()),       // 指向 5 个角
+          edgeDir: ordered.map((k, m) => midOf(k, ordered[(m + 1) % 5]).sub(center).normalize()), // 指向 5 条棱中点
+          vertKey: ordered.map(k => vkey(V[k])),
+          edgeKey: ordered.map((k, m) => vkey(midOf(k, ordered[(m + 1) % 5]))),
+        });
+      }
+    }
+  }
+  return faces;
+}
+
+// 五魔方贴纸几何缓存（心 = 正五边形，棱 = 四边形，角 = 三角形）
+const _megaGeoCache = new Map();
+const _megaMatCache = new Map();
+function megaMat(color) {
+  if (!_megaMatCache.has(color)) {
+    _megaMatCache.set(color, new THREE.MeshStandardMaterial({
+      color, roughness: 0.4, metalness: 0.05,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+    }));
+  }
+  return _megaMatCache.get(color);
+}
+// Cramer 法则求三个平面的交点（平行/退化返回 null）
+function solvePlane3(p1, p2, p3) {
+  const a = p1.n, b = p2.n, c = p3.n;
+  const D = a.x * (b.y * c.z - b.z * c.y)
+          - b.x * (a.y * c.z - a.z * c.y)
+          + c.x * (a.y * b.z - a.z * b.y);
+  if (Math.abs(D) < 1e-12) return null;
+  const d1 = p1.d, d2 = p2.d, d3 = p3.d;
+  const Dx = d1 * (b.y * c.z - b.z * c.y)
+           - d2 * (a.y * c.z - a.z * c.y)
+           + d3 * (a.y * b.z - a.z * b.y);
+  const Dy = -d1 * (b.x * c.z - b.z * c.x)
+           + d2 * (a.x * c.z - a.z * c.x)
+           - d3 * (a.x * b.z - a.z * b.x);
+  const Dz = d1 * (b.x * c.y - b.y * c.x)
+           - d2 * (a.x * c.y - a.y * c.x)
+           + d3 * (a.x * b.y - a.y * b.x);
+  return new THREE.Vector3(Dx / D, Dy / D, Dz / D);
+}
+
+// 半空间（n·x <= d）求交得到凸多面体：顶点 + 每个面上的顶点环序
+function convexPolyhedron(planes) {
+  const pts = [];
+  for (let i = 0; i < planes.length; i++) {
+    for (let j = i + 1; j < planes.length; j++) {
+      for (let k = j + 1; k < planes.length; k++) {
+        const pt = solvePlane3(planes[i], planes[j], planes[k]);
+        if (!pt) continue;
+        let ok = true;
+        for (let m = 0; m < planes.length; m++) {
+          if (planes[m].n.dot(pt) - planes[m].d > 1e-6) { ok = false; break; }
+        }
+        if (!ok) continue;
+        let dup = false;
+        for (let m = 0; m < pts.length; m++) {
+          if (pts[m].distanceToSquared(pt) < 1e-12) { dup = true; break; }
+        }
+        if (!dup) pts.push(pt);
+      }
+    }
+  }
+  // 落在同一平面上的顶点构成一个面，按绕面法线的极角排序（逆时针 → 法线朝外）
+  const groups = [];
+  for (const pl of planes) {
+    const on = [];
+    for (let i = 0; i < pts.length; i++) {
+      if (Math.abs(pl.n.dot(pts[i]) - pl.d) < 1e-4) on.push(i);
+    }
+    if (on.length < 3) continue;
+    const centre = new THREE.Vector3();
+    for (const i of on) centre.add(pts[i]);
+    centre.multiplyScalar(1 / on.length);
+    const u = pts[on[0]].clone().sub(centre);
+    if (u.lengthSq() < 1e-16) continue;
+    u.normalize();
+    const w = new THREE.Vector3().crossVectors(pl.n, u).normalize();
+    const sorted = on.slice().sort((ia, ib) => {
+      const va = pts[ia].clone().sub(centre), vb = pts[ib].clone().sub(centre);
+      return Math.atan2(va.dot(w), va.dot(u)) - Math.atan2(vb.dot(w), vb.dot(u));
+    });
+    groups.push({ normal: pl.n.clone(), d: pl.d, idx: sorted });
+  }
+  return { pts, groups };
+}
+
+// 凸多边形扇形三角化 → 非索引几何（保证平面着色，不被平滑）
+function fanGeometry(points) {
+  const tris = [];
+  for (let i = 1; i < points.length - 1; i++) tris.push(points[0], points[i], points[i + 1]);
+  const geo = new THREE.BufferGeometry().setFromPoints(tris);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// 构建五魔方：20 角块 + 30 棱块 + 12 心块 = 62 块，共 132 张贴纸
+function buildMegaminx() {
+  const faces = makeDodecahedron();
+  MEGA_NORMALS = faces.map(f => f.n.clone());
+  MEGA_FACE_CENTER = faces.map(f => f.center.clone().multiplyScalar(MEGA_SCALE));
+
+  // 6 根转轴：12 个面法线两两反向配对
+  const axes = [];
+  const paired = new Set();
+  for (let i = 0; i < faces.length; i++) {
+    if (paired.has(i)) continue;
+    for (let j = i + 1; j < faces.length; j++) {
+      if (paired.has(j)) continue;
+      if (faces[i].n.dot(faces[j].n) < -0.999) {
+        axes.push({ u: faces[i].n.clone(), a: i, b: j });
+        paired.add(i); paired.add(j);
+        break;
+      }
+    }
+  }
+
+  // 面几何参数（已缩放）
+  const rIn = faces[0].center.length() * MEGA_SCALE; // 内切球半径 = 外壳面所在平面
+  // 层切偏移：外/中/外三层沿每根轴的分界。必须 > rIn*0.4472，否则面心不落在其他轴的中层、
+  // 心块会退化。取 0.80 时心块外接半径约占面的 64%，角块约 36%，两者正好拼满整面。
+  const c = rIn * MEGA_LAYER_RATIO;
+
+  // 按「共用顶点 / 共用棱 / 面」归并出每块所属的面集合
+  const cornerMap = new Map(), edgeMap = new Map();
+  faces.forEach((f, fi) => {
+    f.vertKey.forEach((key) => {
+      if (!cornerMap.has(key)) cornerMap.set(key, new Set());
+      cornerMap.get(key).add(fi);
+    });
+    f.edgeKey.forEach((key) => {
+      if (!edgeMap.has(key)) edgeMap.set(key, new Set());
+      edgeMap.get(key).add(fi);
+    });
+  });
+
+  // 由「12 个外壳面 + 6 根轴的层约束」求交，得到该块的 3D 实体
+  const addPiece = (faceSet) => {
+    const planes = [];
+    for (const f of faces) planes.push({ n: f.n.clone(), d: rIn });
+    for (const ax of axes) {
+      // 属于 +u 面：u·x >= c ⇔ -u·x <= -c；属于 -u 面：u·x <= -c
+      if (faceSet.has(ax.a))       planes.push({ n: ax.u.clone().negate(), d: -c });
+      else if (faceSet.has(ax.b))  planes.push({ n: ax.u.clone(), d: -c });
+      else { planes.push({ n: ax.u.clone(), d: c }); planes.push({ n: ax.u.clone().negate(), d: c }); }
+    }
+    const poly = convexPolyhedron(planes);
+    if (poly.pts.length < 4) return;
+
+    const centroid = new THREE.Vector3();
+    for (const p of poly.pts) centroid.add(p);
+    centroid.multiplyScalar(1 / poly.pts.length);
+    // 整体向重心收缩 → 相邻块之间露出黑色缝隙（模拟塑料壳）
+    const shrunk = poly.pts.map(p => centroid.clone().addScaledVector(p.clone().sub(centroid), MEGA_SHRINK));
+
+    const g = new THREE.Group();
+    // 黑色本体：所有面合并为一个几何体（非索引 → 平面着色）
+    const bodyTris = [];
+    for (const fg of poly.groups) {
+      const tri = fg.idx.map(i => shrunk[i]);
+      for (let i = 1; i < tri.length - 1; i++) bodyTris.push(tri[0], tri[i], tri[i + 1]);
+    }
+    g.add(new THREE.Mesh(fanGeometry(bodyTris), new THREE.MeshStandardMaterial({
+      color: INNER, roughness: 0.6, metalness: 0.05
+    })));
+
+    // 外表面生成内缩的彩色贴纸
+    // 注意：内层切面的法线也沿面法线方向，必须同时用「平面偏移 == rIn」筛出真正的外壳面
+    const stickerCentres = [];
+    for (const fg of poly.groups) {
+      if (Math.abs(fg.d - rIn) > 1e-3) continue;
+      let bi = -1, bd = 0.995;
+      for (let i = 0; i < MEGA_NORMALS.length; i++) {
+        const d = fg.normal.dot(MEGA_NORMALS[i]);
+        if (d > bd) { bd = d; bi = i; }
+      }
+      if (bi < 0) continue;
+      const n = MEGA_NORMALS[bi];
+      const facePts = fg.idx.map(i => shrunk[i]);
+      const fc = new THREE.Vector3();
+      for (const p of facePts) fc.add(p);
+      fc.multiplyScalar(1 / facePts.length);
+      const inset = facePts.map(p => fc.clone()
+        .addScaledVector(p.clone().sub(fc), MEGA_STICKER_INSET)
+        .addScaledVector(n, MEGA_STICKER_LIFT));
+      const m = new THREE.Mesh(fanGeometry(inset), megaMat(MEGA_COLORS[bi]));
+      m.userData.isSticker = true;
+      m.userData.localNormal = n.clone();
+      m.userData.color = MEGA_COLORS[bi];
+      g.add(m);
+      stickerCentres.push(fc);
+    }
+
+    const avg = new THREE.Vector3();
+    for (const p of stickerCentres) avg.add(p);
+    avg.multiplyScalar(1 / stickerCentres.length);
+
+    g.userData.coords = avg.clone().normalize();
+    g.userData.initialCoords = g.userData.coords.clone();
+    g.userData.initialPos = g.position.clone();
+    g.userData.initialQuat = g.quaternion.clone();
+    g.userData.isCubie = true;
+    cubeGroup.add(g);
+    cubies.push(g);
+  };
+
+  for (const [, set] of cornerMap) addPiece(set);
+  for (const [, set] of edgeMap) addPiece(set);
+  faces.forEach((f, fi) => addPiece(new Set([fi])));
+
+  // 内部固定中层（黑色芯），避免从块间缝隙看穿
+  // 内切球半径为 c 的正十二面体：circumradius = c / 0.7947
+  MEGA_SHELL = new THREE.Mesh(
+    new THREE.DodecahedronGeometry(c / 0.7947, 0),
+    new THREE.MeshStandardMaterial({ color: INNER, roughness: 0.6, metalness: 0.05 })
+  );
+  cubeGroup.add(MEGA_SHELL);
+}
+
+// 按当前模式重建谜题（先清理旧块，避免模式切换后残留上一个谜题的几何体）
+function buildPuzzle() {
+  for (const c of cubies) {
+    cubeGroup.remove(c);
+    c.traverse(o => { if (o.material && o.material.dispose) o.material.dispose(); });
+  }
+  cubies.length = 0;
+  if (MEGA_SHELL) { cubeGroup.remove(MEGA_SHELL); MEGA_SHELL = null; }
+  if (MODE === 'mega') buildMegaminx(); else buildCube(ORDER);
+}
+// 当前模式下的单步转角
+function turnAngle() { return MODE === 'mega' ? MEGA_TURN : Math.PI / 2; }
+// 选中参与本次转动的块：立方体按切片坐标，五魔方按面法线的点积阈值
+function selectMoved(axis, layerCoord) {
+  const out = [];
+  if (MODE === 'mega') {
+    for (const c of cubies) if (c.userData.coords.dot(axis) > MEGA_LAYER_DOT) out.push(c);
+  } else {
+    for (const c of cubies) if (Math.round(c.userData.coords.dot(axis)) === layerCoord) out.push(c);
+  }
+  return out;
+}
+// 找出与给定方向最接近的五魔方面
+function nearestMegaFace(dir) {
+  let bi = 0, bd = -2;
+  for (let i = 0; i < MEGA_NORMALS.length; i++) {
+    const d = dir.dot(MEGA_NORMALS[i]);
+    if (d > bd) { bd = d; bi = i; }
+  }
+  return bi;
+}
+
 // ---------- 交互：拖拽转动某一层 ----------
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
@@ -1411,7 +1778,7 @@ function getIntersect() {
   let obj = hit.object;
   while (obj && !obj.userData.isCubie) obj = obj.parent;
   if (!obj) return null;
-  return { point: hit.point.clone(), cubie: obj };
+  return { point: hit.point.clone(), cubie: obj, object: hit.object };
 }
 
 // 把一个世界方向向量投影到屏幕空间（仅方向）
@@ -1451,11 +1818,21 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   dragState.startHit = hit;
   // 记录被点中面的法线与所在平面（用于后续 3D 拖拽求交）
   const sp = hit.point;
-  const sax = Math.abs(sp.x), say = Math.abs(sp.y), saz = Math.abs(sp.z);
   let sn;
-  if (sax >= say && sax >= saz) sn = new THREE.Vector3(Math.sign(sp.x), 0, 0);
-  else if (say >= saz)         sn = new THREE.Vector3(0, Math.sign(sp.y), 0);
-  else                         sn = new THREE.Vector3(0, 0, Math.sign(sp.z));
+  if (MODE === 'mega') {
+    // 五魔方：12 个面方向在空间中固定，用被点中贴纸的当前外法线判定所属面
+    const st = hit.object;
+    const n = (st && st.userData.localNormal)
+      ? st.userData.localNormal.clone().applyQuaternion(hit.cubie.quaternion)
+      : sp.clone().normalize(); // 点到本体时用命中点方向兜底
+    dragState.faceIdx = nearestMegaFace(n);
+    sn = MEGA_NORMALS[dragState.faceIdx].clone();
+  } else {
+    const sax = Math.abs(sp.x), say = Math.abs(sp.y), saz = Math.abs(sp.z);
+    if (sax >= say && sax >= saz) sn = new THREE.Vector3(Math.sign(sp.x), 0, 0);
+    else if (say >= saz)         sn = new THREE.Vector3(0, Math.sign(sp.y), 0);
+    else                         sn = new THREE.Vector3(0, 0, Math.sign(sp.z));
+  }
   dragState.faceNormal = sn;
   dragState.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(sn, sp);
 }, true);
@@ -1479,10 +1856,25 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     dbg('drag3D=', drag3D.toArray().map(v=>v.toFixed(2)).join(','));
 
     // 移动距离必须超过一个方块，才判定为有效旋转手势
-    if (drag3D.length() < DRAG_THRESHOLD) { dbg('below world threshold'); return; }
+    const thr = MODE === 'mega' ? MEGA_DRAG_THRESHOLD : DRAG_THRESHOLD;
+    if (drag3D.length() < thr) { dbg('below world threshold'); return; }
     dbg('threshold passed');
     dragState.moved = true;
     dragState.down = false; // 一次性触发，避免重复
+
+    // 五魔方：绕被点中面的法线转 72°，转向由「力臂 × 拖拽方向」判定
+    if (MODE === 'mega') {
+      const axis = dragState.faceNormal;
+      const center = MEGA_FACE_CENTER[dragState.faceIdx];
+      // 力臂取「面心 → 拖拽中点」的面内分量，可兼顾从面心起手的情况
+      const arm = p.clone().addScaledVector(drag3D, 0.5).sub(center);
+      arm.addScaledVector(axis, -arm.dot(axis));
+      const tangent = new THREE.Vector3().crossVectors(axis, arm);
+      if (tangent.lengthSq() < 1e-8) { startLayerRotation(axis, null, 1); return; }
+      tangent.normalize();
+      startLayerRotation(axis, null, drag3D.dot(tangent) >= 0 ? 1 : -1);
+      return;
+    }
 
     const axes = [new THREE.Vector3(1,0,0), new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,1)];
     const candidates = axes.filter(a => Math.abs(a.dot(faceNormal)) < 0.5);
@@ -1552,6 +1944,9 @@ const FACE_OUT = { '1,0,0': ['L', 'R'], '0,1,0': ['D', 'U'], '0,0,1': ['B', 'F']
 const FACE_WIDE = { '1,0,0': ['l', 'r'], '0,1,0': ['d', 'u'], '0,0,1': ['b', 'f'] };
 const SLICE = { '1,0,0': 'M', '0,1,0': 'E', '0,0,1': 'S' };
 function notationOf(axis, layer, sign) {
+  if (MODE === 'mega') {
+    return MEGA_FACE_LABEL[nearestMegaFace(axis)] + (sign > 0 ? '' : "'");
+  }
   const an = axisKey(axis) === '1,0,0' ? 'X' : axisKey(axis) === '0,1,0' ? 'Y' : 'Z';
   const ak = axisKey(axis);
   const s = sign > 0 ? '' : "'";
@@ -1647,13 +2042,10 @@ function startLayerRotation(axis, layerCoord, sign, record = true) {
     addHistory(axis, layerCoord, sign);
   }
 
-  const targetAngle = sign * Math.PI / 2;
-  const moved = [];
-  for (const c of cubies) {
-    if (Math.round(c.userData.coords.dot(axis)) === layerCoord) {
-      moved.push({ c, pos0: c.position.clone(), quat0: c.quaternion.clone() });
-    }
-  }
+  const targetAngle = sign * turnAngle();
+  const moved = selectMoved(axis, layerCoord).map(c => ({
+    c, pos0: c.position.clone(), quat0: c.quaternion.clone()
+  }));
   anim = { axis: axis.clone(), moved, angle: 0, target: targetAngle };
 }
 
@@ -1665,7 +2057,8 @@ function finishRotation() {
     m.c.position.copy(m.pos0).applyAxisAngle(axis, anim.target);
     const q = new THREE.Quaternion().setFromAxisAngle(axis, anim.target);
     m.c.quaternion.copy(m.quat0).premultiply(q);
-    m.c.userData.coords.applyMatrix4(rot).round();
+    m.c.userData.coords.applyMatrix4(rot);
+    if (MODE === 'mega') m.c.userData.coords.normalize(); else m.c.userData.coords.round();
   }
   isRotating = false;
   anim = null;
@@ -1693,12 +2086,14 @@ function animate() {
   renderer.render(scene, camera);
 }
 
-buildCube(3); // 默认构建三阶
+buildPuzzle(); // 默认构建三阶立方体
 fitCamera(); // 启动时按屏幕宽度自适应缩放
+updateModeUI();
 animate();
 
 // ---------- 按钮功能 ----------
 function checkSolved() {
+  if (MODE === 'mega') { checkSolvedMega(); return; }
   // 判定复原：每个 cubie 的逻辑坐标都回到初始坐标
   for (const c of cubies) {
     const p = c.userData.coords;
@@ -1712,6 +2107,21 @@ function checkSolved() {
   stopRun(); // 复原成功停止计时
 }
 
+// 五魔方复原判定：12 个面各自的 11 张贴纸颜色必须一致
+function checkSolvedMega() {
+  const buckets = MEGA_NORMALS.map(() => new Set());
+  const n = new THREE.Vector3();
+  for (const c of cubies) {
+    for (const child of c.children) {
+      if (!child.userData.isSticker) continue;
+      n.copy(child.userData.localNormal).applyQuaternion(c.quaternion);
+      buckets[nearestMegaFace(n)].add(child.userData.color);
+    }
+  }
+  for (const b of buckets) if (b.size > 1) return;
+  stopRun(); // 复原成功停止计时
+}
+
 document.getElementById('undo').addEventListener('click', undoLast);
 
 document.getElementById('scramble').addEventListener('click', () => {
@@ -1721,6 +2131,22 @@ document.getElementById('scramble').addEventListener('click', () => {
   movesEl.textContent = '0';
   updateRecordBar();
   resetRun();
+
+  // 五魔方：随机面（避开连续同面）+ 随机方向
+  if (MODE === 'mega') {
+    let count = 0, last = -1;
+    const total = 40; // 五魔方自由度更高，需要更多步才能打乱
+    const doOne = () => {
+      if (count >= total) { checkSolved(); return; }
+      let fi;
+      do { fi = Math.floor(Math.random() * MEGA_NORMALS.length); } while (fi === last);
+      last = fi;
+      count++;
+      waitRotate(MEGA_NORMALS[fi], null, Math.random() < 0.5 ? 1 : -1, doOne);
+    };
+    doOne();
+    return;
+  }
 
   // 动态打乱：随机轴、随机层（含中间层）、随机方向
   const AXES = [
@@ -1752,26 +2178,23 @@ document.getElementById('scramble').addEventListener('click', () => {
 
 function waitRotate(axis, layer, sign, cb) {
   // 立即旋转（无动画，直接设置），用于打乱/复原的批量操作
-  const moved = [];
-  for (const c of cubies) {
-    if (Math.round(c.userData.coords.dot(axis)) === layer) moved.push(c);
-  }
-  const rot = new THREE.Matrix4().makeRotationAxis(axis, sign * Math.PI/2);
+  const moved = selectMoved(axis, layer);
+  const rot = new THREE.Matrix4().makeRotationAxis(axis, sign * turnAngle());
   for (const c of moved) {
     c.applyMatrix4(rot);
-    c.userData.coords.applyMatrix4(rot).round();
+    c.userData.coords.applyMatrix4(rot);
+    // 五魔方槽位是单位向量只能归一化；立方体是整数格点，取整消除漂移
+    if (MODE === 'mega') c.userData.coords.normalize(); else c.userData.coords.round();
   }
   if (cb) setTimeout(cb, 30);
 }
 
 document.getElementById('reset').addEventListener('click', () => {
   if (isRotating) return;
-  // 直接重置到初始状态（恢复每个方块到其 initialGrid / initialCoords）
+  // 直接重置到初始状态（两种模式统一用初始位姿 + 初始逻辑坐标）
   for (const c of cubies) {
-    const g = c.userData.initialGrid;
-    c.position.set(worldOf(g.x), worldOf(g.y), worldOf(g.z));
-    c.rotation.set(0, 0, 0);
-    c.quaternion.identity();
+    c.position.copy(c.userData.initialPos);
+    c.quaternion.copy(c.userData.initialQuat);
     c.userData.coords.copy(c.userData.initialCoords);
   }
   history.length = 0;
@@ -1793,6 +2216,7 @@ document.getElementById('bgColor').addEventListener('input', (e) => {
 // ---------- 版本（阶数）切换 ----------
 function setOrder(n) {
   if (isRotating) return;
+  if (MODE !== 'cube') return; // 五魔方没有阶数概念
   if (!Number.isFinite(n) || n < 2) n = 2;
   if (n > 20) n = 20;
   if (n === ORDER) return;
@@ -1824,6 +2248,44 @@ orderInputEl.addEventListener('change', () => {
 });
 orderInputEl.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') orderInputEl.blur();
+});
+
+// ---------- 模式切换（立方体 / 五魔方） ----------
+function updateModeUI() {
+  const orderRow = document.querySelector('.topbar .order-row');
+  if (orderRow) orderRow.classList.toggle('hidden', MODE === 'mega');
+  const btns = document.querySelectorAll('#modeSwitch .mode-btn');
+  btns.forEach(b => b.classList.toggle('active', b.dataset.mode === MODE));
+  const title = document.getElementById('modeTitle');
+  if (title) title.textContent = MODE === 'mega' ? '五魔方' : '3D 魔方';
+  const hint = document.querySelector('.topbar .hint');
+  if (hint) {
+    hint.textContent = MODE === 'mega'
+      ? '左键/单指在面上拖动转动该面 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放'
+      : '左键/单指在魔方表面拖动转动某一层 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放';
+  }
+}
+
+function setMode(mode) {
+  if (isRotating) return;
+  if (mode !== 'cube' && mode !== 'mega') return;
+  if (mode === MODE) return;
+  MODE = mode;
+  buildPuzzle();
+  fitCamera();
+  history.length = 0;
+  moveCount = 0;
+  movesEl.textContent = '0';
+  updateRecordBar();
+  resetRun();
+  updateModeUI();
+  checkSolved();
+}
+
+document.getElementById('modeSwitch').addEventListener('click', (e) => {
+  const btn = e.target.closest('.mode-btn');
+  if (!btn) return;
+  setMode(btn.dataset.mode);
 });
 
 // ---------- 自适应 ----------
@@ -1904,6 +2366,7 @@ window.addEventListener('resize', () => {
       var bgEl = document.getElementById('bgColor');
       var st = {
         v: 1,
+        mode: MODE,
         order: ORDER,
         bg: (bgEl && bgEl.value) ? bgEl.value : '#1a1a2e',
         moveCount: (typeof moveCount !== 'undefined') ? moveCount : 0,
@@ -1936,6 +2399,10 @@ window.addEventListener('resize', () => {
       if (!Number.isFinite(order) || order < 2 || order > 20) return false;
       if (!hasGlobals()) return false;
 
+      // 模式不同先切换（内部会重建对应谜题并重置记录）
+      if (st.mode && st.mode !== MODE && typeof window.setMode === 'function') {
+        window.setMode(st.mode);
+      }
       // 关键：调 setOrder 而非 buildCube，否则 orderVal 输入框与 UI 文字仍显示旧值
       if (order !== ORDER && typeof window.setOrder === 'function') {
         window.setOrder(order);
@@ -2004,6 +2471,11 @@ window.addEventListener('resize', () => {
     var _so = window.setOrder;
     window.setOrder = function (n) { var r = _so.apply(this, arguments); saveSoon(); return r; };
   }
+  // 模式切换后保存
+  if (typeof window.setMode === 'function') {
+    var _sm = window.setMode;
+    window.setMode = function (m) { var r = _sm.apply(this, arguments); saveSoon(); return r; };
+  }
   // 重置按钮：回到已复原的干净状态后保存
   var resetBtn = document.getElementById('reset');
   if (resetBtn) resetBtn.addEventListener('click', function () { setTimeout(saveSoon, 0); });
@@ -2023,6 +2495,9 @@ window.addEventListener('resize', () => {
       clearSave();
       // 强制解除旋转锁：否则 setOrder / reset 的 if (isRotating) return 会早退，cube 不重建
       try { if (typeof isRotating !== 'undefined') isRotating = false; } catch (e) {}
+
+      // 清除存档一律回到立方体 3 阶的干净状态
+      try { if (typeof window.setMode === 'function') window.setMode('cube'); } catch (eM) {}
 
       // ----- 路径 A：理想路径（外层变量都在） -----
       var usedAppApi = false;
