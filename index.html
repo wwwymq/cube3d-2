@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.1.9" name="app-version">
+<meta content="1.1.10" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -133,10 +133,53 @@
   }
   .record-bar::-webkit-scrollbar { width: 6px; height: 6px; }
   .record-bar::-webkit-scrollbar-thumb { background: rgba(255,255,255,.2); border-radius: 3px; }
+  #vizPanel {
+    display: none; position: fixed; left: 10px; bottom: 64px; z-index: 20;
+    max-width: 320px; padding: 8px 10px; border-radius: 8px;
+    background: rgba(10,12,28,.82); backdrop-filter: blur(8px);
+    border: 1px solid rgba(120,200,255,.25);
+    color: #cfe; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace;
+    white-space: pre; pointer-events: none;
+  }
+  #vizPanel b { color: #8af; }
+  #vizPanel .sel { color: #5fff9a; font-weight: 700; }
+  #vizPanel .ax { color: #ff5fb0; }
+  #vizPanel .vp { color: #5fdfff; }
+  .op-log {
+    position: fixed; right: 10px; bottom: 64px; z-index: 20;
+    width: min(380px, calc(100% - 20px)); max-height: 44vh;
+    display: flex; flex-direction: column;
+    background: rgba(10,12,28,.82); backdrop-filter: blur(8px);
+    border: 1px solid rgba(120,200,255,.25); border-radius: 8px;
+    color: #cfe; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace;
+    overflow: hidden;
+  }
+  .op-log-head {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 6px 10px; border-bottom: 1px solid rgba(255,255,255,.08);
+    color: #8af; font-weight: 700; font-size: 12px;
+  }
+  .mini-btn {
+    background: rgba(120,200,255,.18); border: 1px solid rgba(120,200,255,.4);
+    color: #cfe; border-radius: 6px; padding: 2px 10px; font-size: 12px; cursor: pointer;
+  }
+  .mini-btn:active { transform: scale(0.94); }
+  .op-log-body { overflow: auto; padding: 6px 10px; }
+  .op-log-btns { display: flex; gap: 4px; }
+  .op-log.collapsed .op-log-body { display: none; }
+  .op-log.collapsed { max-height: none; }
+  .op-log-body .log-empty { opacity: .6; }
+  .op-log-body .log-item { padding: 5px 0; border-bottom: 1px dashed rgba(255,255,255,.08); }
+  .op-log-body .log-item:last-child { border-bottom: none; }
+  .op-log-body .log-h { color: #cfe; }
+  .op-log-body .log-cand { color: #9ab; margin-top: 2px; }
+  .op-log-body .log-act { color: #ff9fd0; margin-top: 2px; }
+  .op-log-body .log-sel { color: #5fff9a; font-weight: 700; }
 </style>
 </head>
 <body>
 <div id="app"></div>
+<div id="vizPanel"></div>
 <div class="topbar">
   <div class="title"><span id="modeTitle">3D 魔方</span> <span id="appVersion">…</span></div>
   <div class="mode-row">
@@ -153,14 +196,20 @@
     </div>
     <span class="order-unit">阶</span>
   </div>
-  <div class="hint">左键/单指在魔方表面拖动转动某一层 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放</div>
+  <div class="hint">左键/单指在魔方表面拖动转动某一层 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放 · 按 V 开关判定可视化(VIZ)</div>
   <div class="stats">
     <div class="chip">时间 <b id="time">00:00</b></div>
     <div class="chip">步数 <b id="moves">0</b></div>
+    <div class="chip" id="vizChip" style="display:none; color:#5fdfff; border-color:rgba(120,200,255,.4)">VIZ</div>
   </div>
 </div>
 
 <textarea class="record-bar" id="recordBar" readonly title="操作记录序列">暂无操作</textarea>
+
+<div id="opLog" class="op-log">
+  <div class="op-log-head"><span>操作日志（拖动 + 判定）</span><span class="op-log-btns"><button id="toggleLog" class="mini-btn" title="收缩/展开">▾</button><button id="copyLog" class="mini-btn">复制</button></span></div>
+  <div id="opLogBody" class="op-log-body"><div class="log-empty">（暂无操作）</div></div>
+</div>
 
 <div class="panel">
   <button class="btn" id="scramble">打乱</button>
@@ -1272,7 +1321,8 @@ function fitCamera() {
   const aspect = window.innerWidth / window.innerHeight;
   const effAspect = window.innerWidth / availH; // 去除 UI 后的有效宽高比
   // 立方体：半边长 + 余量；五魔方：外接球半径 + 余量
-  const half = MODE === 'mega' ? MEGA_SCALE * 1.732 + 0.3 : ORDER / 2 + 0.6;
+  // 立方体：半边长 + 余量；五魔方：外接球半径(≈MEGA_SCALE) 再留 30% 余量，使默认视角比真实略小、完整可见
+  const half = MODE === 'mega' ? MEGA_SCALE * 1.3 : ORDER / 2 + 0.6;
   // 以窄边为基准并加大边距，确保任意朝向下高阶魔方都完整可见
   const base = half * 3.6 / Math.min(effAspect, 1);
 
@@ -1390,9 +1440,11 @@ const MEGA_COLORS = [
   0x795548, // 棕
   0x9e9e9e, // 灰
 ];
+const COLOR_NAME = ['白','黄','红','橙','蓝','绿','紫','青','粉','浅绿','棕','灰']; // 与 MEGA_COLORS 顺序对应
 let MEGA_NORMALS = [];     // 12 个面法线（空间中固定，单位向量）
 let MEGA_FACE_CENTER = []; // 12 个面心（含缩放）
 let MEGA_SHELL = null;     // 五魔方黑色十二面体外壳（切回立方体时要移除）
+let faceLabelSprites = []; // 每个面中心的文字标签（A~L），用于把 HUD 编号对应到实体面
 
 // 逻辑坐标 i∈[0,ORDER-1] 映射到居中世界坐标（保持单位步长，让三阶与原 -1/0/1 一致）
 function worldOf(i) { return i - (ORDER - 1) / 2; }
@@ -1603,6 +1655,26 @@ function fanGeometry(points) {
 }
 
 // 构建五魔方：20 角块 + 30 棱块 + 12 心块 = 62 块，共 132 张贴纸
+// 在面心生成浮标文字标签（深底+彩边+彩色字母），用于把 HUD 的 A~L 对应到真实面
+function makeFaceLabel(text, color) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 128;
+  const ctx = cv.getContext('2d');
+  const hex = '#' + color.toString(16).padStart(6, '0');
+  ctx.clearRect(0, 0, 128, 128);
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.beginPath(); ctx.arc(64, 64, 54, 0, Math.PI * 2); ctx.fill();
+  ctx.lineWidth = 7; ctx.strokeStyle = hex;
+  ctx.beginPath(); ctx.arc(64, 64, 54, 0, Math.PI * 2); ctx.stroke();
+  ctx.font = 'bold 74px sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = hex;
+  ctx.fillText(text, 64, 70);
+  const tex = new THREE.CanvasTexture(cv);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  sp.renderOrder = 1000;
+  return sp;
+}
 function buildMegaminx() {
   const faces = makeDodecahedron();
   MEGA_NORMALS = faces.map(f => f.n.clone());
@@ -1716,6 +1788,17 @@ function buildMegaminx() {
   for (const [, set] of edgeMap) addPiece(set);
   faces.forEach((f, fi) => addPiece(new Set([fi])));
 
+  // 每个面中心浮一个文字标签 A~L（与 MEGA_COLORS 同色），便于把 HUD 编号对应到实体面
+  const labelBase = MEGA_FACE_CENTER[0].length() * 0.18;
+  for (let i = 0; i < MEGA_NORMALS.length; i++) {
+    const sp = makeFaceLabel(MEGA_FACE_LABEL[i], MEGA_COLORS[i]);
+    sp.position.copy(MEGA_FACE_CENTER[i]).multiplyScalar(1.03);
+    sp.userData.baseScale = labelBase;
+    sp.scale.setScalar(labelBase);
+    faceLabelsGroup.add(sp);
+    faceLabelSprites.push(sp);
+  }
+
   // 内部固定中层（黑色芯），避免从块间缝隙看穿
   // 内切球半径为 c 的正十二面体：circumradius = c / 0.7947
   MEGA_SHELL = new THREE.Mesh(
@@ -1733,6 +1816,8 @@ function buildPuzzle() {
   }
   cubies.length = 0;
   if (MEGA_SHELL) { cubeGroup.remove(MEGA_SHELL); MEGA_SHELL = null; }
+  for (const s of faceLabelSprites) faceLabelsGroup.remove(s);
+  faceLabelSprites.length = 0;
   if (MODE === 'mega') buildMegaminx(); else buildCube(ORDER);
 }
 // 当前模式下的单步转角
@@ -1760,9 +1845,213 @@ function nearestMegaFace(dir) {
 // ---------- 交互：拖拽转动某一层 ----------
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
-const dragState = { down: false, startNDC: null, startHit: null, moved: false };
+const dragState = { down: false, startNDC: null, startHit: null, moved: false, faceIdx: null, validDrag: false, lastDet: null };
 let isRotating = false; // 动画进行中
-function dbg() {} // 调试输出已停用
+function dbg(...args) { if (!VIZ) return; console.log('[dbg]', ...args); }
+
+// ---------- 判定可视化（默认开启，按 V 或 ?viz=0 关闭） ----------
+let VIZ = /[?&]viz=1/.test(location.search); // 默认关闭；?viz=1 开启
+const vizPanel = document.getElementById('vizPanel');
+const vizGroup = new THREE.Group();
+scene.add(vizGroup);
+const faceLabelsGroup = new THREE.Group();   // 面名字标签（A~L），随 VIZ 显隐
+cubeGroup.add(faceLabelsGroup);
+function clearViz() {
+  while (vizGroup.children.length) {
+    const c = vizGroup.children.pop();
+    c.traverse(o => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) o.material.dispose();
+    });
+    vizGroup.remove(c);
+  }
+}
+// 五魔方判定核心：给定当前面 F 的法线、拖拽向量 drag3D、抓取点 p，
+// 返回候选邻面打分、选中转轴与转向 sign（与正式转动使用同一套逻辑）
+function megaDetermine(nF, drag3D, p) {
+  const startCubie = dragState.startHit && dragState.startHit.cubie;
+  // 合法转轴 = 起始抓取点“所在层”的面（cubie 方向与该面法线夹角较小）。
+  // 只有这些面才是起始点可被带动的层，其余相邻面即便与拖拽正交也不能转。
+  const inLayer = (i) => {
+    if (!startCubie) return true;
+    return startCubie.userData.coords.dot(MEGA_NORMALS[i]) > MEGA_LAYER_DOT;
+  };
+  const startLayers = [];
+  for (let i = 0; i < MEGA_NORMALS.length; i++) if (inLayer(i)) startLayers.push(i);
+
+  // 转轴 = 与拖拽方向在面平面内正交的相邻面（而非最对齐的面）：
+  // 若选最对齐的面，其切向 vPlus 会与 drag 垂直，导致 sign 几乎随机、且转错层。
+  let bestG = dragState.faceIdx, bestScore = Infinity;
+  const cand = [];
+  for (let i = 0; i < MEGA_NORMALS.length; i++) {
+    if (i === dragState.faceIdx) continue;
+    if (!inLayer(i)) continue;                       // ★ 仅允许起始点所在层
+    const d = nF.dot(MEGA_NORMALS[i]);
+    if (d < 0.3 || d > 0.6) continue;                 // 仅取相邻面（dot≈0.447）
+    const t = MEGA_NORMALS[i].clone().addScaledVector(nF, -d).normalize(); // 投影到 F 面内，指向棱
+    const s = drag3D.dot(t);
+    cand.push({ i, t, s });
+    if (Math.abs(s) < bestScore) { bestScore = Math.abs(s); bestG = i; }
+  }
+  // 起始点只落在当前面（例如面心块）：没有合法相邻层，转轴取当前面本身
+  if (cand.length === 0) {
+    bestG = dragState.faceIdx;
+    bestScore = 0; // 转自身始终有效（无相邻层可比较，视为正交）
+    cand.push({ i: bestG, t: new THREE.Vector3(), s: 0 });
+  }
+  const axis = MEGA_NORMALS[bestG];
+  const center = MEGA_FACE_CENTER[bestG];
+  const r = p.clone().sub(center);
+  const vPlus = new THREE.Vector3().crossVectors(axis, r); // 抓取点随正转的速度
+  vPlus.addScaledVector(nF, -vPlus.dot(nF));
+  const sign = drag3D.dot(vPlus) >= 0 ? 1 : -1;
+  const valid = bestScore < 1;   // 仅当选中转轴与拖拽足够正交（|s|<1）才判定有效
+  return { nF, cand, bestG, bestScore, axis, center, vPlus, sign, startLayers, valid };
+}
+// 用圆柱+圆锥网格绘制粗箭头（ArrowHelper 的线是 1px 无法加粗）
+function arrow(dir, origin, len, color, thickness) {
+  if (len < 1e-4) return null;
+  const d = dir.clone().normalize();
+  const t = thickness || 0.05;
+  const headLen = Math.min(0.6, len * 0.32);
+  const shaftLen = Math.max(1e-3, len - headLen);
+  const mat = new THREE.MeshBasicMaterial({ color: color, depthTest: false, transparent: true, opacity: 0.95 });
+  const g = new THREE.Group();
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(t, t, shaftLen, 12), mat);
+  shaft.position.y = shaftLen / 2;
+  const head = new THREE.Mesh(new THREE.ConeGeometry(t * 2.2, headLen, 16), mat);
+  head.position.y = shaftLen + headLen / 2;
+  g.add(shaft, head);
+  g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d); // +Y 对齐到方向 d
+  g.position.copy(origin);
+  g.renderOrder = 999; // 始终绘制在魔方之上，便于观察
+  vizGroup.add(g);
+  return g;
+}
+function renderViz(det, drag3D, p) {
+  clearViz();
+  // 高亮当前面 F 与选中转轴面 G 的浮标（其余恢复基础大小）
+  for (const s of faceLabelSprites) if (s.userData) s.scale.setScalar(s.userData.baseScale);
+  const F = dragState.faceIdx != null ? faceLabelSprites[dragState.faceIdx] : null;
+  if (F) F.scale.setScalar(F.userData.baseScale * 1.7);
+  const G = faceLabelSprites[det.bestG];
+  if (G) G.scale.setScalar(G.userData.baseScale * 2.1);
+  // 白色：实际拖拽方向 drag3D
+  arrow(drag3D, p, drag3D.length(), 0xffffff, 0.06);
+  // 灰/绿：各候选邻面切向 t_i（选中为绿色且更粗）
+  for (const c of det.cand) {
+    const sel = (c.i === det.bestG);
+    arrow(c.t, p, 1.3, sel ? 0x5fff9a : 0x556688, sel ? 0.09 : 0.045);
+  }
+  // 品红：选中转轴（沿 G 面法线，从面心出发）
+  arrow(det.axis, det.center, 2.2, 0xff5fb0, 0.09);
+  // 青色：抓取点正转速度 vPlus
+  arrow(det.vPlus, p, det.vPlus.length() * 1.0, 0x5fdfff, 0.06);
+}
+function resetFaceLabels() {
+  for (const s of faceLabelSprites) if (s.userData) s.scale.setScalar(s.userData.baseScale);
+}
+function updateVizPanel(det, drag3D) {
+  const lbl = (i) => MEGA_FACE_LABEL[i] || ('#' + i);
+  const col = (i) => COLOR_NAME[i] || '?';
+  let s = 'VIZ 五魔方判定  (按 V 关闭)\n';
+  s += '──────────────────\n';
+  s += 'F 当前面 = <b>面' + lbl(dragState.faceIdx) + '</b>(' + col(dragState.faceIdx) + ')  (' + dragState.faceIdx + ')\n';
+  s += '起始块层 = ' + det.startLayers.map(i => '面' + lbl(i) + '(' + col(i) + ')').join(' ') + '\n';
+  s += 'drag3D 长 = ' + drag3D.length().toFixed(2) + '  (阈值 ' + MEGA_DRAG_THRESHOLD.toFixed(2) + ')\n';
+  s += '候选邻面(拖拽·t):\n';
+  det.cand.sort((a, b) => b.s - a.s);
+  for (const c of det.cand) {
+    const mark = (c.i === det.bestG) ? ' ★' : '  ';
+    const cls = (c.i === det.bestG) ? 'sel' : '';
+    s += '  <span class="' + cls + '">面' + lbl(c.i) + '(' + col(c.i) + ') s=' + (c.s >= 0 ? '+' : '') + c.s.toFixed(2) + mark + '</span>\n';
+  }
+  s += '转轴 G = <span class="ax">面' + lbl(det.bestG) + '(' + col(det.bestG) + ')</span>  sign = ' + (det.sign > 0 ? '+1' : '-1') + '\n';
+  s += '判定有效 = ' + (det.valid ? '✓ (|s|<1)' : '✗ (|s|≥1，方向不够正交)') + '\n';
+  s += 'vPlus·drag = ' + det.vPlus.dot(drag3D).toFixed(2);
+  vizPanel.innerHTML = s;
+}
+// 立方体模式判定（与正式转动同逻辑）：返回候选轴打分、选中轴、sign、层号
+function cubeDetermine(faceNormal, drag3D, dx, dy, p) {
+  const axes = [new THREE.Vector3(1,0,0), new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,1)];
+  const candidates = axes.filter(a => Math.abs(a.dot(faceNormal)) < 0.5);
+  const scored = [];
+  for (const cand of candidates) {
+    const tangent = new THREE.Vector3().crossVectors(faceNormal, cand).normalize();
+    const s = drag3D.dot(tangent);
+    scored.push({ cand, tangent, s });
+  }
+  scored.sort((a, b) => Math.abs(b.s) - Math.abs(a.s));
+  const best = scored[0], second = scored[1];
+  let chosen = best;
+  if (second && Math.abs(Math.abs(best.s) - Math.abs(second.s)) < 0.04) {
+    const dominantX = Math.abs(dx) >= Math.abs(dy);
+    const projBest = projectDirToScreen(p, new THREE.Vector3().crossVectors(faceNormal, best.cand).normalize());
+    const projSec  = projectDirToScreen(p, new THREE.Vector3().crossVectors(faceNormal, second.cand).normalize());
+    const bComp = dominantX ? Math.abs(projBest.x) : Math.abs(projBest.y);
+    const sComp = dominantX ? Math.abs(projSec.x)  : Math.abs(projSec.y);
+    chosen = bComp >= sComp ? best : second;
+  }
+  const sign = chosen.s >= 0 ? -1 : 1;
+  const layerCoord = Math.round(dragState.startHit.cubie.userData.coords.dot(chosen.cand));
+  return { candidates: scored, chosen, sign, layerCoord, valid: true };
+}
+function renderVizCube(det, drag3D, p) {
+  clearViz();
+  arrow(drag3D, p, drag3D.length(), 0xffffff, 0.06);                // 白：拖拽
+  for (const c of det.candidates) {
+    const sel = (c === det.chosen);
+    arrow(c.tangent, p, 1.3, sel ? 0x5fff9a : 0x556688, sel ? 0.09 : 0.045); // 灰/绿：候选滑移方向
+  }
+  arrow(det.chosen.cand, p, 2.0, 0xff5fb0, 0.09);                   // 品红：选中转轴
+}
+function updateVizPanelCube(det, drag3D) {
+  const lbl = (a) => AXIS_NAME[axisKey(a)] || axisKey(a);
+  let s = 'VIZ 立方体判定  (按 V 关闭)\n';
+  s += '──────────────────\n';
+  s += 'drag3D 长 = ' + drag3D.length().toFixed(2) + '  (阈值 ' + DRAG_THRESHOLD.toFixed(2) + ')\n';
+  s += '候选轴(拖拽·滑移):\n';
+  det.candidates.sort((a, b) => Math.abs(b.s) - Math.abs(a.s));
+  for (const c of det.candidates) {
+    const sel = (c === det.chosen);
+    const cls = sel ? 'sel' : '';
+    s += '  <span class="' + cls + '">轴' + lbl(c.cand) + ' s=' + (c.s >= 0 ? '+' : '') + c.s.toFixed(2) + (sel ? ' ★' : '') + '</span>\n';
+  }
+  s += '转轴 = <span class="ax">轴' + lbl(det.chosen.cand) + '</span>  layer=' + det.layerCoord + '  sign=' + (det.sign > 0 ? '+1' : '-1') + '\n';
+  vizPanel.innerHTML = s;
+}
+// 拖拽中实时展示判定（两种模式共用入口）。始终计算并保存 lastDet，
+// 仅在 VIZ 开启时绘制箭头与 HUD；真正转动由 endPointer 在松开时触发。
+function liveViz(drag3D, p, dx, dy, faceNormal) {
+  let det = null;
+  if (MODE === 'mega' && dragState.faceIdx != null) {
+    det = megaDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p);
+    if (VIZ) { renderViz(det, drag3D, p); updateVizPanel(det, drag3D); }
+  } else if (MODE === 'cube') {
+    det = cubeDetermine(faceNormal, drag3D, dx, dy, p);
+    if (VIZ) { renderVizCube(det, drag3D, p); updateVizPanelCube(det, drag3D); }
+  }
+  if (det) dragState.lastDet = det;
+  return det;
+}
+function showVizIdle() {
+  vizPanel.innerHTML = 'VIZ 判定可视化 已开启\n(在魔方表面拖动观察判定)\n按 V 关闭';
+}
+function setViz(on) {
+  VIZ = on;
+  vizPanel.style.display = on ? 'block' : 'none';
+  const opLog = document.getElementById('opLog');
+  if (opLog) opLog.style.display = on ? 'flex' : 'none'; // 操作日志随 VIZ 显隐
+  const chip = document.getElementById('vizChip');
+  if (chip) chip.style.display = on ? 'block' : 'none';
+  faceLabelsGroup.visible = on; // 面名字标签随 VIZ 显隐
+  if (!on) { clearViz(); }
+  else { showVizIdle(); }
+}
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'v' || e.key === 'V') { setViz(!VIZ); }
+});
+setViz(VIZ);
 
 function setPointer(e) {
   const rect = renderer.domElement.getBoundingClientRect();
@@ -1814,8 +2103,12 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   controls.enabled = false;
   dragState.down = true;
   dragState.moved = false;
+  dragState.faceIdx = null;
+  dragState.validDrag = false;
+  dragState.lastDet = null;
   dragState.startNDC = pointer.clone();
   dragState.startHit = hit;
+  clearViz();
   // 记录被点中面的法线与所在平面（用于后续 3D 拖拽求交）
   const sp = hit.point;
   let sn;
@@ -1853,64 +2146,16 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     if (!raycaster.ray.intersectPlane(plane, p1)) { dbg('plane parallel'); return; }
     const p = dragState.startHit.point;
     const drag3D = p1.sub(p); // 起止点的世界空间拖拽向量
+    dragState.lastDrag3D = drag3D.clone();
     dbg('drag3D=', drag3D.toArray().map(v=>v.toFixed(2)).join(','));
 
-    // 移动距离必须超过一个方块，才判定为有效旋转手势
+    // 阈值仅用于判定“是否有意为之的拖动”，不在拖动中触发转动
     const thr = MODE === 'mega' ? MEGA_DRAG_THRESHOLD : DRAG_THRESHOLD;
-    if (drag3D.length() < thr) { dbg('below world threshold'); return; }
-    dbg('threshold passed');
-    dragState.moved = true;
-    dragState.down = false; // 一次性触发，避免重复
+    if (drag3D.length() >= thr) dragState.validDrag = true;
 
-    // 五魔方：绕被点中面的法线转 72°，转向由「力臂 × 拖拽方向」判定
-    if (MODE === 'mega') {
-      const axis = dragState.faceNormal;
-      const center = MEGA_FACE_CENTER[dragState.faceIdx];
-      // 力臂取「面心 → 拖拽中点」的面内分量，可兼顾从面心起手的情况
-      const arm = p.clone().addScaledVector(drag3D, 0.5).sub(center);
-      arm.addScaledVector(axis, -arm.dot(axis));
-      const tangent = new THREE.Vector3().crossVectors(axis, arm);
-      if (tangent.lengthSq() < 1e-8) { startLayerRotation(axis, null, 1); return; }
-      tangent.normalize();
-      startLayerRotation(axis, null, drag3D.dot(tangent) >= 0 ? 1 : -1);
-      return;
-    }
-
-    const axes = [new THREE.Vector3(1,0,0), new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,1)];
-    const candidates = axes.filter(a => Math.abs(a.dot(faceNormal)) < 0.5);
-    dbg('candidates=', candidates.length);
-
-    // 每个候选轴：面内滑移方向 = faceNormal × 轴；拖拽沿此方向则绕该轴转动
-    const scored = [];
-    for (const cand of candidates) {
-      const tangent = new THREE.Vector3().crossVectors(faceNormal, cand).normalize();
-      const s = drag3D.dot(tangent); // 有符号匹配度（已在真实 3D 空间，无透视缩放问题）
-      dbg('  cand=', cand.toArray().map(v=>v.toFixed(0)).join(','), 's=', s.toFixed(3));
-      scored.push({ cand, s });
-    }
-    scored.sort((a, b) => Math.abs(b.s) - Math.abs(a.s));
-    const best = scored[0], second = scored[1];
-    if (!best) { dbg('no best'); return; }
-
-    // 两方向过于接近（对角拖动）时，按屏幕主方向强制分派，避免无响应
-    let chosen = best;
-    if (second && Math.abs(Math.abs(best.s) - Math.abs(second.s)) < 0.04) {
-      const dominantX = Math.abs(dx) >= Math.abs(dy);
-      // 用屏幕主方向对两候选的（面内滑移方向的屏幕投影主分量）比较
-      const projBest = projectDirToScreen(p, new THREE.Vector3().crossVectors(faceNormal, best.cand).normalize());
-      const projSec  = projectDirToScreen(p, new THREE.Vector3().crossVectors(faceNormal, second.cand).normalize());
-      const bComp = dominantX ? Math.abs(projBest.x) : Math.abs(projBest.y);
-      const sComp = dominantX ? Math.abs(projSec.x)  : Math.abs(projSec.y);
-      chosen = bComp >= sComp ? best : second;
-      dbg('ambiguous resolved by', dominantX ? 'x' : 'y');
-    }
-    // 拖拽与滑移方向同向 -> 绕 -轴 转（sign=-1），反向 -> sign=+1
-    const sign = chosen.s >= 0 ? -1 : 1;
-    dbg('best axis=', chosen.cand.toArray().map(v=>v.toFixed(0)).join(','), 'sign=', sign);
-
-    const layerCoord = Math.round(dragState.startHit.cubie.userData.coords.dot(chosen.cand));
-    dbg('ROTATE layer=', layerCoord, 'isRot=', isRotating);
-    startLayerRotation(chosen.cand, layerCoord, sign);
+    // 判定可视化：拖动过程中实时显示候选面/轴打分、选中转轴与转向（两种模式）
+    // 注意：viz 渲染失败不应影响转动本身，故放在 validDrag 判定之后
+    liveViz(drag3D, p, dx, dy, faceNormal);
   } catch (err) {
     dbg('ERR:', err && err.message ? err.message : String(err));
   }
@@ -1918,8 +2163,21 @@ renderer.domElement.addEventListener('pointermove', (e) => {
 
 function endPointer(e) {
   if (e && e.pointerType === 'touch') activeTouches.delete(e.pointerId);
+  const wasDown = dragState.down;
+  const det = dragState.lastDet;
   dragState.down = false;
   if (activeTouches.size === 0) controls.enabled = true; // 恢复视角控制
+  // 拖动中已实时显示判定；松开时再真正触发转动
+  if (wasDown && dragState.validDrag && det && det.valid) {
+    if (MODE === 'mega') startLayerRotation(det.axis, null, det.sign);
+    else startLayerRotation(det.chosen.cand, det.layerCoord, det.sign);
+    // 记录本次操作的拖动 + 判定信息，便于交流
+    if (dragState.lastDrag3D) logOperation(det, dragState.lastDrag3D);
+  }
+  dragState.validDrag = false;
+  dragState.lastDet = null;
+  resetFaceLabels(); // 复位面标签高亮
+  if (VIZ) { clearViz(); showVizIdle(); } // 结束拖拽后清箭头并显示常驻提示
 }
 window.addEventListener('pointerup', endPointer);
 window.addEventListener('pointercancel', endPointer);
@@ -1931,6 +2189,8 @@ const recordBar = document.getElementById('recordBar');
 
 let moveCount = 0;
 const history = []; // 每步 {label, t}
+let opLog = [];     // 操作日志：每次触发的转动，含拖动 + 判定信息
+const opLogBody = document.getElementById('opLogBody');
 let timer = { running: false, start: 0, elapsed: 0, id: null };
 
 const AXIS_NAME = { '1,0,0': 'X', '-1,0,0': 'X′', '0,1,0': 'Y', '0,-1,0': 'Y′', '0,0,1': 'Z', '0,0,-1': 'Z′' };
@@ -2011,12 +2271,92 @@ function addHistory(axis, layer, sign) {
   updateRecordBar();
 }
 
+// ---------- 操作日志（拖动 + 判定信息） ----------
+const faceTag = (i) => '面' + MEGA_FACE_LABEL[i] + '(' + COLOR_NAME[i] + ')';
+function logOperation(det, drag3D) {
+  const t = timer.elapsed + (timer.running ? performance.now() - timer.start : 0);
+  const thr = MODE === 'mega' ? MEGA_DRAG_THRESHOLD : DRAG_THRESHOLD;
+  const e = { seq: opLog.length + 1, t, mode: MODE, dragLen: drag3D.length(), thr, valid: !!dragState.validDrag };
+  if (MODE === 'mega') {
+    e.F = dragState.faceIdx;
+    e.cand = det.cand.map(c => ({ i: c.i, s: c.s, sel: c.i === det.bestG })).sort((a, b) => b.s - a.s);
+    e.bestG = det.bestG;
+    e.sign = det.sign;
+    e.vplusDot = det.vPlus.dot(drag3D);
+    e.notation = notationOf(det.axis, 0, det.sign);
+  } else {
+    e.faceNormal = dragState.faceNormal ? dragState.faceNormal.toArray() : null;
+    e.notation = det.chosen ? notationOf(det.chosen.cand, det.layerCoord, det.sign) : '?';
+    e.sign = det.sign;
+    e.cand = (det.candidates || []).map(c => ({ label: axisKey(c.cand), s: c.s, sel: c === det.chosen }));
+    e.bestG = null; e.vplusDot = null;
+  }
+  opLog.push(e);
+  renderOpLog();
+}
+function renderOpLog() {
+  if (!opLog.length) { opLogBody.innerHTML = '<div class="log-empty">（暂无操作）</div>'; return; }
+  opLogBody.innerHTML = opLog.map(e => {
+    const t = fmtTime(e.t);
+    if (e.mode === 'mega') {
+      const cand = e.cand.map(c =>
+        `<span class="${c.sel ? 'log-sel' : ''}">${faceTag(c.i)} ${c.s >= 0 ? '+' : ''}${c.s.toFixed(2)}${c.sel ? '★' : ''}</span>`
+      ).join('　');
+      return `<div class="log-item">
+        <div class="log-h">#${e.seq} · [${t}] · F=${faceTag(e.F)} → G=${faceTag(e.bestG)} · sign=${e.sign > 0 ? '+1' : '-1'} · drag=${e.dragLen.toFixed(2)} ${e.valid ? '▸阈' + e.thr.toFixed(2) + ' ✓' : '✗未过阈'}</div>
+        <div class="log-cand">候选：${cand}</div>
+        <div class="log-act">转动 ${e.notation} · vPlus·drag=${e.vplusDot >= 0 ? '+' : ''}${e.vplusDot.toFixed(2)}</div>
+      </div>`;
+    }
+    const cand = e.cand.map(c =>
+      `<span class="${c.sel ? 'log-sel' : ''}">${c.label} ${c.s >= 0 ? '+' : ''}${c.s.toFixed(2)}${c.sel ? '★' : ''}</span>`
+    ).join('　');
+    return `<div class="log-item">
+      <div class="log-h">#${e.seq} · [${t}] · 轴${JSON.stringify(e.faceNormal)} → ${e.notation} · sign=${e.sign > 0 ? '+1' : '-1'} · drag=${e.dragLen.toFixed(2)} ${e.valid ? '✓' : '✗'}</div>
+      <div class="log-cand">候选：${cand}</div>
+    </div>`;
+  }).join('');
+  opLogBody.scrollTop = opLogBody.scrollHeight;
+}
+function opLogToText() {
+  if (!opLog.length) return '（暂无操作）';
+  return opLog.map(e => {
+    const t = fmtTime(e.t);
+    if (e.mode === 'mega') {
+      const cand = e.cand.map(c => faceTag(c.i) + (c.s >= 0 ? '+' : '') + c.s.toFixed(2) + (c.sel ? '★' : '')).join(' ');
+      return `#${e.seq} [${t}] F=${faceTag(e.F)} → G=${faceTag(e.bestG)} sign=${e.sign > 0 ? '+1' : '-1'} drag=${e.dragLen.toFixed(2)}${e.valid ? '▸阈' + e.thr.toFixed(2) + ' ✓' : ' ✗未过阈'} | 候选: ${cand} | 转 ${e.notation} vPlus·drag=${e.vplusDot >= 0 ? '+' : ''}${e.vplusDot.toFixed(2)}`;
+    }
+    const cand = e.cand.map(c => c.label + (c.s >= 0 ? '+' : '') + c.s.toFixed(2) + (c.sel ? '★' : '')).join(' ');
+    return `#${e.seq} [${t}] 轴${JSON.stringify(e.faceNormal)} → ${e.notation} sign=${e.sign > 0 ? '+1' : '-1'} drag=${e.dragLen.toFixed(2)}${e.valid ? ' ✓' : ' ✗'} | 候选: ${cand}`;
+  }).join('\n');
+}
+document.getElementById('copyLog').addEventListener('click', (ev) => {
+  const txt = opLogToText();
+  const done = () => { const b = ev.currentTarget; const o = b.textContent; b.textContent = '已复制'; setTimeout(() => b.textContent = o, 1500); };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(done, () => fallbackCopy(txt, done));
+  } else fallbackCopy(txt, done);
+});
+document.getElementById('toggleLog').addEventListener('click', (ev) => {
+  const p = document.getElementById('opLog');
+  const collapsed = p.classList.toggle('collapsed');
+  ev.currentTarget.textContent = collapsed ? '▸' : '▾';
+});
+function fallbackCopy(txt, done) {
+  const ta = document.createElement('textarea');
+  ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); done(); } catch (e) {}
+  document.body.removeChild(ta);
+}
+
 // 撤销上一步：反向旋转并移除记录（不增加步数/计时）
 function undoLast() {
   if (isRotating || !history.length) return;
   const h = history.pop();
   startLayerRotation(h.axis, h.layer, -h.sign, false);
   updateRecordBar();
+  if (opLog.length) { opLog.pop(); renderOpLog(); }
 }
 
 // ---------- 转动一层 ----------
@@ -2130,6 +2470,7 @@ document.getElementById('scramble').addEventListener('click', () => {
   moveCount = 0;
   movesEl.textContent = '0';
   updateRecordBar();
+  opLog.length = 0; renderOpLog();
   resetRun();
 
   // 五魔方：随机面（避开连续同面）+ 随机方向
@@ -2201,6 +2542,7 @@ document.getElementById('reset').addEventListener('click', () => {
   moveCount = 0;
   movesEl.textContent = '0';
   updateRecordBar();
+  opLog.length = 0; renderOpLog();
   resetRun();
 });
 
@@ -2229,6 +2571,7 @@ function setOrder(n) {
   moveCount = 0;
   movesEl.textContent = '0';
   updateRecordBar();
+  opLog.length = 0; renderOpLog();
   resetRun();
 }
 
@@ -2261,7 +2604,7 @@ function updateModeUI() {
   const hint = document.querySelector('.topbar .hint');
   if (hint) {
     hint.textContent = MODE === 'mega'
-      ? '左键/单指在面上拖动转动该面 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放'
+      ? '单指在面上朝某相邻面方向拖动，转动该相邻面 · 空白处/双指拖动旋转视角 · 滚轮/双指缩放'
       : '左键/单指在魔方表面拖动转动某一层 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放';
   }
 }
@@ -2277,6 +2620,7 @@ function setMode(mode) {
   moveCount = 0;
   movesEl.textContent = '0';
   updateRecordBar();
+  opLog.length = 0; renderOpLog();
   resetRun();
   updateModeUI();
   checkSolved();
