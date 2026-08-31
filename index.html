@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.1" name="app-version">
+<meta content="1.2.2" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -3295,20 +3295,11 @@ window.addEventListener('resize', () => {
         cam: {
           p: [R(camera.position.x), R(camera.position.y), R(camera.position.z)],
           t: [R(controls.target.x), R(controls.target.y), R(controls.target.z)]
-        },
-        cubies: cubies.map(function (c) {
-          var ce = c.userData.center
-            ? [R(c.userData.center.x), R(c.userData.center.y), R(c.userData.center.z)]
-            : null;
-          var sl = c.userData.slabs ? c.userData.slabs.slice() : null;
-          return {
-            p: [R(c.position.x), R(c.position.y), R(c.position.z)],
-            q: [R(c.quaternion.x), R(c.quaternion.y), R(c.quaternion.z), R(c.quaternion.w)],
-            co: [c.userData.coords.x, c.userData.coords.y, c.userData.coords.z],
-            ce: ce, sl: sl
-          };
-        })
+        }
       };
+      // 紧凑存档：只存「操作历史 + 元信息」，不存逐块浮点坐标。
+      // 恢复时按 history 重放（见 applyRestore）重建状态，避免坐标漂移且体积更小；
+      // 旧存档若仍含 cubies 且历史缺失，会在恢复时回退到逐块坐标恢复。
       rawSet(JSON.stringify(st));
     } catch (e) { /* 隐私模式 / 配额超限时静默忽略 */ }
   }
@@ -3334,20 +3325,34 @@ window.addEventListener('resize', () => {
       if (!hasGlobals()) return false;
       fitCamera();
 
-      // cubies 现在已是正确 order 下的新数组；保存的 cubies 数量必须匹配
-      if (!st.cubies || st.cubies.length !== cubies.length) return false;
-      for (var i = 0; i < cubies.length; i++) {
-        var s = st.cubies[i], c = cubies[i];
-        c.position.fromArray(s.p);
-        c.quaternion.fromArray(s.q);
-        c.userData.coords.set(s.co[0], s.co[1], s.co[2]);
-        // 五魔方：center 决定每轴 slab（层），必须随位置一起恢复，否则后续转动按初始 slab 选错层
-        if (s.ce && c.userData.center) c.userData.center.fromArray(s.ce);
-        if (s.sl && c.userData.slabs) c.userData.slabs = s.sl.slice();
+      // 重建状态：优先「重放操作历史」重建（紧凑存档、无浮点漂移、与转动逻辑完全一致）。
+      // setMode/setOrder 已把谜题建为「已复原」的初始态，这里按 history 顺序重放即可。
+      var replayed = false;
+      if (st.history && st.history.length) {
+        try {
+          for (var r = 0; r < st.history.length; r++) {
+            var hr = st.history[r];
+            waitRotate(new THREE.Vector3(hr.a[0], hr.a[1], hr.a[2]), hr.layer, hr.sign);
+          }
+          replayed = true;
+        } catch (eRe) { replayed = false; }
       }
-      // 重建历史（setOrder 已经清空 history.length=0）
+      // 回退：历史缺失/损坏时，用旧存档的逐块坐标恢复（需 cubies 数量匹配）
+      if (!replayed) {
+        if (!st.cubies || st.cubies.length !== cubies.length) return false;
+        for (var i = 0; i < cubies.length; i++) {
+          var s = st.cubies[i], c = cubies[i];
+          c.position.fromArray(s.p);
+          c.quaternion.fromArray(s.q);
+          c.userData.coords.set(s.co[0], s.co[1], s.co[2]);
+          // 五魔方：center 决定每轴 slab（层），必须随位置一起恢复，否则后续转动按初始 slab 选错层
+          if (s.ce && c.userData.center) c.userData.center.fromArray(s.ce);
+          if (s.sl && c.userData.slabs) c.userData.slabs = s.sl.slice();
+        }
+      }
+      // 重建历史（setMode/setOrder 已清空 history.length=0）；重放不会写 history，需手动补回
       history.length = 0;
-      for (var k = 0; k < st.history.length; k++) {
+      for (var k = 0; k < (st.history ? st.history.length : 0); k++) {
         var h = st.history[k];
         history.push({ axis: new THREE.Vector3(h.a[0], h.a[1], h.a[2]), layer: h.layer, sign: h.sign, label: h.label, t: h.t });
       }

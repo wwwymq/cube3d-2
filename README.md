@@ -32,6 +32,8 @@ python3 -m http.server 8123
 
 - v1.2.1
   - 修复五魔方 `selectMoved` 层号丢失符号（`sign` 因子被误删）导致「抓一面却转对跖面 / 非触摸层」：恢复按转轴方向带符号的层号 `sign * m`，抓某轴对跖端那一面时正确落到对跖端层，不再错转到正端。金字塔轴恒正向，`sign=+1`，行为不变。
+- v1.2.2
+  - 持久化改进（紧凑存档）：存档只记录「操作历史 + 元信息」（阶数/模式/背景/步数/用时/相机），不再写入每个方块的浮点坐标。恢复时按历史用 `waitRotate` 重放重建状态，与正式转动逻辑完全一致、无坐标漂移、存档体积更小；旧存档若仍含逐块坐标且历史缺失则自动回退到逐块坐标恢复。
 - v1.2.0
   - 新增金字塔魔方（Pyraminx / 正四面体）：黄底标准配色、顶点轴转动、速度匹配转轴、默认更大显示；标题固定为 3D 魔方；模式按钮金字塔置前；清除存档同步重置视角。
 - v1.1.12
@@ -61,7 +63,7 @@ python3 -m http.server 8123
 - 每个 cubie 为一个 `BoxGeometry`，表面贴 `PlaneGeometry` 彩色贴纸；贴纸间距露出近黑底色（`0x080808`）形成网格黑边。
 - `fitCamera` 动态测量顶部栏与底部面板的真实占高（含安全区），反推相机后退距离，并动态设置 `near/far` 防止高阶被远裁剪面截断。
 - 阶数切换时重建魔方并重置记录/计时。
-- 存档：新增独立脚本块，包装 `setOrder` / `finishRotation` 在每次变更后落盘；启动时 `restoreState()` 尝试恢复，恢复失败则回到默认状态。持久化层（`rawGet/rawSet/rawRemove`）会优先检测 `window.AppInventor`：存在则使用 WebViewString 桥接，否则回退 `localStorage`，业务代码无需区分。
+- 存档：独立脚本块包装 `setOrder` / `finishRotation` / `setMode` 在每次变更后落盘（防抖 200ms）。启动 `startupRestore()` 先即时恢复一遍，App Inventor 下再轮询 WebViewString 最多约 3.6s 等待 App 侧写入。**紧凑存档**：只写「操作历史 + 元信息」，不写逐块浮点坐标；恢复时按历史用 `waitRotate` 重放重建状态（与正式转动数学一致、无漂移），旧存档若含逐块坐标且历史缺失则回退到逐块恢复。持久化层（`rawGet/rawSet/rawRemove`）会优先检测 `window.AppInventor`：存在则使用 WebViewString 桥接，否则回退 `localStorage`，业务代码无需区分。
 
 ## 文件结构
 
