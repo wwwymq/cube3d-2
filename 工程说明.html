@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" name="viewport">
+<title>3D 魔方 / 五魔方 / 金字塔 — 工程说明</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: #0f1020; color: #d7d9f0; line-height: 1.7; font-size: 15px;
+  }
+  .wrap { display: flex; min-height: 100vh; }
+  nav {
+    position: sticky; top: 0; align-self: flex-start; height: 100vh; overflow-y: auto;
+    width: 260px; flex: 0 0 260px; padding: 22px 16px;
+    background: #15172e; border-right: 1px solid rgba(255,255,255,.08);
+  }
+  nav h2 { color: #8a8dff; font-size: 13px; letter-spacing: 1px; margin: 18px 0 8px; text-transform: uppercase; }
+  nav a { display: block; color: #aab; text-decoration: none; padding: 5px 10px; border-radius: 7px; font-size: 13.5px; }
+  nav a:hover { background: rgba(255,255,255,.06); color: #e8e8ff; }
+  nav a.sub { padding-left: 24px; font-size: 12.5px; color: #98a; }
+  main { flex: 1 1 auto; min-width: 0; max-width: 920px; margin: 0 auto; padding: 40px 48px 120px; }
+  h1 { font-size: 28px; color: #fff; margin-bottom: 6px; letter-spacing: .5px; }
+  .ver { display: inline-block; background: linear-gradient(135deg,#5b6cff,#8a4dff); color:#fff;
+         padding: 3px 11px; border-radius: 20px; font-size: 12px; font-weight: 700; margin-bottom: 24px; }
+  h2.sec { font-size: 22px; color: #fff; margin: 46px 0 14px; padding-bottom: 8px;
+           border-bottom: 1px solid rgba(255,255,255,.1); }
+  h3 { font-size: 17px; color: #9aa0ff; margin: 28px 0 10px; }
+  h4 { font-size: 14.5px; color: #c7c9ff; margin: 18px 0 6px; }
+  p { margin: 10px 0; color: #c3c5e0; }
+  ul, ol { margin: 10px 0 10px 22px; }
+  li { margin: 5px 0; color: #c3c5e0; }
+  code { background: rgba(255,255,255,.08); padding: 1px 6px; border-radius: 5px; font-family: "SF Mono", Consolas, Menlo, monospace; font-size: 13px; color: #ffd479; }
+  pre { background: #0a0b16; border: 1px solid rgba(255,255,255,.08); border-radius: 10px;
+        padding: 14px 16px; overflow-x: auto; margin: 12px 0; }
+  pre code { background: none; padding: 0; color: #cfe3ff; font-size: 13px; line-height: 1.55; }
+  .kw { color: #ff8fb0; } .fn { color: #7fd0ff; } .st { color: #b6f09c; } .cm { color: #6b7088; font-style: italic; }
+  table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13.5px; }
+  th, td { border: 1px solid rgba(255,255,255,.1); padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: #15172e; color: #fff; font-weight: 700; }
+  td code { font-size: 12.5px; }
+  .note { background: rgba(91,108,255,.10); border-left: 3px solid #5b6cff; padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 14px 0; }
+  .warn { background: rgba(255,180,80,.10); border-left: 3px solid #ffb44d; padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 14px 0; }
+  .tag { display:inline-block; font-size:11px; font-weight:700; padding:1px 7px; border-radius:5px; margin-right:4px; }
+  .tag.v { background:#3ddc97; color:#063; } .tag.f { background:#ff8fb0; color:#511; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 900px){ nav { display:none; } main{ padding: 26px 18px 80px; } .grid{ grid-template-columns:1fr; } }
+  a.anchor { color: inherit; text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav>
+  <h2>目录</h2>
+  <a href="#overview">1. 概述</a>
+  <a href="#stack">2. 技术栈与运行</a>
+  <a href="#files">3. 文件结构</a>
+  <a href="#arch">4. 整体架构</a>
+  <a href="#render">5. 渲染层</a>
+  <a href="#model">6. 数据模型（核心）</a>
+  <a class="sub" href="#model-cube">6.1 立方体</a>
+  <a class="sub" href="#model-mega">6.2 五魔方</a>
+  <a class="sub" href="#model-pyra">6.3 金字塔</a>
+  <a class="sub" href="#model-ud">6.4 userData 字段</a>
+  <a href="#turn">7. 转动机制</a>
+  <a class="sub" href="#turn-select">7.1 selectMoved</a>
+  <a class="sub" href="#turn-wait">7.2 waitRotate</a>
+  <a class="sub" href="#turn-anim">7.3 动画转动</a>
+  <a href="#inter">8. 交互：拖拽转层</a>
+  <a class="sub" href="#inter-flow">8.1 事件流</a>
+  <a class="sub" href="#inter-mega">8.2 megaDetermine</a>
+  <a class="sub" href="#inter-pyra">8.3 pyraDetermine</a>
+  <a href="#ops">9. 打乱/撤销/复原</a>
+  <a href="#timer">10. 计时与步数</a>
+  <a href="#persist">11. 持久化</a>
+  <a class="sub" href="#persist-format">11.1 存档格式</a>
+  <a class="sub" href="#persist-restore">11.2 恢复重放</a>
+  <a class="sub" href="#persist-backend">11.3 后端抽象</a>
+  <a href="#ai">12. App Inventor 集成</a>
+  <a href="#ref">13. 函数/常量速查</a>
+  <a href="#todo">14. 已知问题/待办</a>
+  <a href="#changelog">15. 版本历史</a>
+</nav>
+
+<main>
+  <h1>3D 魔方 / 五魔方 / 金字塔 · 工程说明</h1>
+  <span class="ver">app-version 1.2.3</span>
+
+  <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、三种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
+
+  <!-- ============ 1 ============ -->
+  <h2 class="sec" id="overview">1. 概述</h2>
+  <p>一个纯前端、无构建步骤的三维转动类谜题求解器，单文件 <code>index.html</code> 内联了 three.js（UMD 全局版）与全部业务代码。支持三种谜题：</p>
+  <table>
+    <tr><th>模式 (MODE)</th><th>谜题</th><th>阶数范围</th><th>单步转角</th><th>几何</th></tr>
+    <tr><td><code>cube</code></td><td>立方体魔方</td><td>2–20</td><td>90° (<code>π/2</code>)</td><td><code>N³</code> 网格小方块</td></tr>
+    <tr><td><code>mega</code></td><td>五魔方 Megaminx</td><td>2–10</td><td>72° (<code>2π/5</code>)</td><td>正十二面体 12 面</td></tr>
+    <tr><td><code>pyra</code></td><td>金字塔 Pyraminx</td><td>3–20</td><td>120° (<code>2π/3</code>)</td><td>正四面体 4 面</td></tr>
+  </table>
+  <p>三种模式共用同一套「块 (cubie) + 逻辑坐标 + 层选择 + 转轴动画」骨架，差异只在<strong>几何构造</strong>与<strong>面/轴判定</strong>。</p>
+
+  <!-- ============ 2 ============ -->
+  <h2 class="sec" id="stack">2. 技术栈与运行</h2>
+  <ul>
+    <li><strong>渲染</strong>：three.js（<code>THREE.PerspectiveCamera</code> + <code>WebGLRenderer</code>），视角控制用内联改造版 <code>OrbitControls</code>。</li>
+    <li><strong>无依赖/无构建</strong>：three.js 以 UMD 形式内联在 <code>&lt;script&gt;</code> 中，业务代码为普通 ES5/ES6 脚本块。</li>
+    <li><strong>运行</strong>：浏览器直接打开 <code>index.html</code> 即可；或本地服务器 <code>python3 -m http.server 8123</code> 后访问 <code>http://localhost:8123/index.html</code>。</li>
+    <li><strong>存储</strong>：<code>localStorage</code>（key <code>rubik_state_v1</code>）；在 App Inventor WebView 中自动回退到 <code>WebViewString</code> 桥接。</li>
+    <li><strong>兼容</strong>：iOS 全版本与桌面浏览器；<code>viewport-fit=cover</code> + <code>env(safe-area-inset-*)</code> 适配刘海/Home 条。</li>
+  </ul>
+
+  <!-- ============ 3 ============ -->
+  <h2 class="sec" id="files">3. 文件结构</h2>
+  <table>
+    <tr><th>文件</th><th>作用</th></tr>
+    <tr><td><code>index.html</code></td><td>全部 HTML/CSS/JS 与 three.js 库（内联），单文件即可运行。</td></tr>
+    <tr><td><code>README.md</code></td><td>面向用户的功能与使用说明。</td></tr>
+    <tr><td><code>工程说明.html</code></td><td>本文档（开发者向工程说明）。</td></tr>
+    <tr><td><code>app inventor/Cube3D_测试版.apk</code></td><td>打包产物（未纳入版本控制）。</td></tr>
+  </table>
+
+  <!-- ============ 4 ============ -->
+  <h2 class="sec" id="arch">4. 整体架构</h2>
+  <p>代码大致分三层（均在同一个 IIFE/脚本作用域内共享全局变量）：</p>
+  <div class="grid">
+    <div>
+      <h4>① 渲染层</h4>
+      <ul>
+        <li><code>scene / camera / renderer / cubeGroup</code></li>
+        <li><code>fitCamera()</code> 自适应缩放</li>
+        <li><code>OrbitControls</code> 视角/缩放</li>
+        <li>贴纸：<code>PlaneGeometry</code> 贴在 <code>BoxGeometry</code> 表面</li>
+      </ul>
+    </div>
+    <div>
+      <h4>② 谜题数据模型</h4>
+      <ul>
+        <li><code>buildCube / buildMegaminx / buildPyraminx</code></li>
+        <li>每块携带 <code>userData</code>（坐标/体心/slabs/复原态备份）</li>
+        <li>几何构造 <code>makeDodecahedron / makeTetrahedron / convexPolyhedron</code></li>
+      </ul>
+    </div>
+  </div>
+  <ul>
+    <li><strong>③ 交互与持久化</strong>：拖拽判定 <code>megaDetermine</code>/<code>pyraDetermine</code> → 动画 <code>startLayerRotation</code> → <code>finishRotation</code>；打乱/撤销/复原；计时；末尾独立的 IIFE 负责自动存档/恢复与 App Inventor 桥接。</li>
+  </ul>
+  <div class="note">全局状态均挂在脚本作用域：<code>MODE / ORDER / MEGA_ORDER / PYRA_ORDER / cubies / history / opLog / timer / anim / isRotating / dragState</code> 等。末尾持久化 IIFE 通过 <code>window.setMode/setOrder/finishRotation</code> 等显式引用这些全局函数，因此关键函数必须暴露到 <code>window</code>。</div>
+
+  <!-- ============ 5 ============ -->
+  <h2 class="sec" id="render">5. 渲染层</h2>
+  <ul>
+    <li>单一透视相机，近大远小。贴纸是贴在方块表面的彩色面片，贴纸间距露出近黑底色 <code>0x080808</code> 形成网格黑边（<code>polygonOffset</code> 防止 z-fighting）。</li>
+    <li><code>fitCamera()</code>：动态测量顶部栏与底部面板的真实占高（含安全区），反推相机后退距离，并动态设置 <code>near/far</code>，防止高阶被远裁剪面截断。每次切阶/切模式/重置视角/窗口 resize 都调用。</li>
+    <li>视角控制：内联 <code>OrbitControls</code>，左键/单指拖动旋转视角、滚轮/双指捏合缩放。</li>
+  </ul>
+
+  <!-- ============ 6 ============ -->
+  <h2 class="sec" id="model">6. 数据模型（核心）</h2>
+  <p>三种谜题都把「可转动的最小单元」抽象为 <strong>cubie</strong>：一个 <code>THREE.Group</code>（或 <code>Mesh</code>），其子节点是彩色贴纸。cubie 的<em>视觉</em>由 three.js 变换（position/quaternion）决定，<em>逻辑状态</em>由 <code>userData</code> 中的坐标字段决定，二者在转动时同步更新。</p>
+
+  <h3 id="model-cube">6.1 立方体</h3>
+  <ul>
+    <li>遍历 <code>x,y,z ∈ [0, ORDER-1]</code>，用<strong>对称整数坐标</strong>：<code>cx = 2x - (ORDER-1)</code>（如 3 阶为 <code>{-1,0,1}</code>，4 阶为 <code>{-3,-1,1,3}</code>）。</li>
+    <li>关键：旋转后坐标仍在整数集合内 → 层过滤不会因浮点漂移误判。<code>finishRotation</code> 中对立方体调用 <code>coords.round()</code> 消除累积误差。</li>
+    <li>层选择：某轴 <code>axis</code> 的第 <code>layerCoord</code> 层 = 满足 <code>round(coords·axis) === layerCoord</code> 的块。</li>
+  </ul>
+
+  <h3 id="model-mega">6.2 五魔方</h3>
+  <ul>
+    <li>几何由 <code>makeDodecahedron()</code> 生成 20 顶点与 12 个正五边形面：用邻接表（棱长 = <code>2/φ</code>）还原面，并对每个面按绕面心角度排序顶点。</li>
+    <li><strong>12 个面方向在空间固定</strong>，存入 <code>MEGA_NORMALS[0..11]</code>（即面心单位向量，同时是 12 条转轴）。</li>
+    <li>贴纸三种形状：<strong>心=正五边形</strong>、<strong>棱=四边形</strong>、<strong>角=三角形</strong>（按面内位置区分）。</li>
+    <li>每个 cubie 携带 <code>center</code>（体心）与 <code>slabs</code>：<code>slabs[i]</code> 是该块落在第 <code>i</code> 条轴（面法线）上的<strong>带符号层号</strong>。层号由 <code>megaSlabOf(center)</code> 依据到面心的距离阈值 <code>MEGA_T</code> 计算，<code>1..MEGA_K</code> 为正端、<code>-1..-MEGA_K</code> 为对跖端 (<code>MEGA_K = floor(N/2)</code>)。</li>
+    <li>偶数阶存在<strong>中心灰块</strong>（<code>isGrey</code>，不参与复原判定），避免从缝隙看穿。</li>
+  </ul>
+
+  <h3 id="model-pyra">6.3 金字塔</h3>
+  <ul>
+    <li>几何由 <code>makeTetrahedron()</code> 生成 4 个面（黄底标准配色）与 4 个顶点轴 <code>PYRA_AXES</code>（<code>u = 顶点方向单位向量</code>）。</li>
+    <li>切块：在每个外壳三角面上撒网格采样点，用 <code>pyraSlabOf(Q)</code> 反推 <code>(k0..k3)</code> 4 元组层索引（<code>1..PYRA_ORDER</code>），去重得到所有块；再用 <code>convexPolyhedron(planes)</code> 由 4 个外壳面 + 8 个顶点切割面切出凸多面体。</li>
+    <li>每个 cubie 同样携带 <code>center</code> 与 <code>slabs</code>（4 维），<code>slabs[i]</code> 在 <code>i</code> 顶点轴上的层号。</li>
+    <li>转轴恒为 4 条顶点轴，<strong>轴方向恒正向</strong>（<code>sign=+1</code>），层号由抓取块在该轴的 slab 决定。</li>
+  </ul>
+
+  <h3 id="model-ud">6.4 userData 字段约定</h3>
+  <table>
+    <tr><th>字段</th><th>含义</th></tr>
+    <tr><td><code>coords</code></td><td>逻辑坐标。立方体为整数格点；五魔方/金字塔为单位向量（转动后归一化）。</td></tr>
+    <tr><td><code>center</code></td><td>体心（五魔方/金字塔）。转动后随旋转更新，是 <code>slabs</code> 重算的依据。<strong>必须随状态一起持久化</strong>。</td></tr>
+    <tr><td><code>slabs</code></td><td>各轴层号数组（五魔方 12 维 / 金字塔 4 维）。<code>selectMoved</code> 选层的依据。</td></tr>
+    <tr><td><code>initial*</code></td><td>复原态备份：<code>initialPos / initialQuat / initialCoords / initialCenter / initialSlabs</code>，用于「复原」按钮。</td></tr>
+    <tr><td><code>isCubie / isSticker / isGrey</code></td><td>类型标记；灰块不计入复原判定。</td></tr>
+  </table>
+
+  <!-- ============ 7 ============ -->
+  <h2 class="sec" id="turn">7. 转动机制</h2>
+  <p>转动 = 选定一组块 + 绕某轴旋转固定角度 + 同步刷新其逻辑坐标。统一使用 three.js 变换矩阵：</p>
+  <pre><code><span class="kw">const</span> rot = <span class="kw">new</span> THREE.Matrix4().makeRotationAxis(axis, angle);
+<span class="cm">// 对每个被选中块 c：</span>
+c.applyMatrix4(rot);                 <span class="cm">// 视觉位置/朝向</span>
+c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
+<span class="kw">if</span> (MODE==='cube') c.userData.coords.round();
+<span class="kw">else</span> { c.userData.coords.normalize();           <span class="cm">// 五魔方/金字塔</span>
+        c.userData.center.applyMatrix4(rot);
+        c.userData.slabs = megaSlabOf/pyraSlabOf(c.userData.center); }</code></pre>
+
+  <h3 id="turn-select">7.1 selectMoved（选层）</h3>
+  <p>给定转轴 <code>axis</code> 与层号 <code>layerCoord</code>，返回参与本次转动的块集合：</p>
+  <pre><code><span class="kw">function</span> <span class="fn">selectMoved</span>(axis, layerCoord) {
+  <span class="kw">if</span> (MODE==='mega' || MODE==='pyra') {
+    <span class="cm">// 找最接近的轴 ai，记录 sign（axis 指向对跖端时 d&lt;0 → sign=-1）</span>
+    <span class="kw">let</span> ai=-1, sign=1;
+    <span class="kw">for</span> (...) { <span class="kw">const</span> d = axes[i].u.dot(axis);
+      <span class="kw">if</span> (Math.abs(d)&gt;0.999){ ai=i; sign = d&gt;0?1:-1; <span class="kw">break</span>; } }
+    <span class="kw">const</span> m = (Number.isFinite(layerCoord) &amp;&amp; layerCoord&gt;=1) ? layerCoord : 1;
+    <span class="cm">// ★ 带符号层号：sign*m —— 抓某轴对跖端那一面时落到对跖端层</span>
+    <span class="kw">for</span> (<span class="kw">const</span> c <span class="kw">of</span> cubies) <span class="kw">if</span> (c.userData.slabs[ai] === sign*m) out.push(c);
+  } <span class="kw">else</span> {
+    <span class="kw">for</span> (<span class="kw">const</span> c <span class="kw">of</span> cubies)
+      <span class="kw">if</span> (Math.round(c.userData.coords.dot(axis)) === layerCoord) out.push(c);
+  }
+}</code></pre>
+  <div class="warn"><span class="tag v">v1.2.1 修复</span> 曾经误删 <code>sign</code> 因子，层号恒为正，导致抓五魔方某轴对跖端（负端）那一面时总匹配正端层，表现为「转了没抓的层 / 非触摸层」。恢复 <code>sign*m</code> 后正常；金字塔轴恒正向，<code>sign=+1</code> 行为不变。</div>
+
+  <h3 id="turn-wait">7.2 waitRotate（无动画转动）</h3>
+  <p>用于<strong>打乱、复原、持久化恢复重放</strong>——直接应用旋转矩阵、不入场动画（末尾 <code>setTimeout(cb,30)</code> 串接下一步）。与动画转动使用<strong>同一套 selectMoved + 坐标刷新数学</strong>，因此重放出来的状态与正式转动完全一致、无漂移。</p>
+
+  <h3 id="turn-anim">7.3 动画转动</h3>
+  <ul>
+    <li><code>startLayerRotation(axis, layerCoord, sign, record=true)</code>：用 <code>selectMoved</code> 选出块，记录每块的 <code>pos0/quat0</code>，建立 <code>anim = {axis, moved, target: sign*turnAngle(), angle:0}</code>。</li>
+    <li>主循环 <code>animate()</code> 每帧把 <code>anim.angle</code> 步进 20% 目标角，按当前角设置 position/quaternion（视觉）。</li>
+    <li>到达目标角后调用 <code>finishRotation()</code>：把坐标/朝向<strong>精确</strong>算到位，刷新 <code>coords/center/slabs</code>，置 <code>isRotating=false</code>，并 <code>checkSolved()</code>。</li>
+    <li><code>isRotating</code> 为真时屏蔽切阶/切模式/打乱/复原等并发操作。</li>
+  </ul>
+
+  <!-- ============ 8 ============ -->
+  <h2 class="sec" id="inter">8. 交互：拖拽转层</h2>
+  <h3 id="inter-flow">8.1 事件流</h3>
+  <ol>
+    <li><code>pointerdown</code>（<strong>捕获阶段</strong>，早于 OrbitControls）：射线拾取魔方。命中 → <code>controls.enabled = false</code>（让 OrbitControls 的 <code>onPointerDown</code> 直接 return，不抢事件），并记录命中面法线 <code>faceNormal</code> 与「被点中面所在平面」<code>dragState.plane</code>。空白处按下则保持视角控制。</li>
+    <li><code>pointermove</code>：用指针射线与 <code>dragState.plane</code> 求交，得到透视无关的 3D 拖拽向量 <code>drag3D</code>。超阈值 <code>thr</code> 才置 <code>validDrag=true</code>（阈值仅判「是否有意拖动」，<strong>不在移动中触发转动</strong>）。每帧调用 <code>megaDetermine/pyraDetermine</code>（或立方体判定）实时算 <code>det</code>。</li>
+    <li><code>pointerup/cancel</code> → <code>endPointer</code>：仅当 <code>validDrag &amp;&amp; det.valid</code> 时触发 <code>startLayerRotation</code>，并记录操作日志 <code>logOperation</code>。</li>
+  </ol>
+  <div class="note">面判定：五魔方/金字塔用被点中贴纸的 <code>localNormal</code> 经 <code>quaternion</code> 变换得世界法线，再 <code>nearestMegaFace/nearestPyraFace</code> 找最近面；立方体直接用命中点符号轴 (<code>sign(x/y/z)</code>)。</div>
+
+  <h3 id="inter-mega">8.2 megaDetermine（五魔方判定核心）</h3>
+  <ul>
+    <li><strong>候选邻面</strong>：仅取「起始块所在层」的相邻面（<code>nF·邻面法线 dot≈0.447</code>），排除与拖拽正交度不够的面。</li>
+    <li><strong>选中转轴</strong> <code>bestG</code> = 与拖拽方向<em>最正交</em>的候选切向（<code>bestScore = min|drag3D·t|</code>），而非最对齐的面，避免 sign 随机/转错层。</li>
+    <li><strong>转向 sign</strong>：由抓取点正转速度 <code>vPlus = axis × (p−center)</code>（投影到面内）与 <code>drag3D</code> 的点积符号决定。</li>
+    <li><strong>层号</strong>：取起始块在转轴上的 slab 深度（<code>1=最外层</code>），中央块退化为最外层。</li>
+    <li><strong>valid 阈值</strong>：用<em>相对</em>比值 <code>bestScore / drag3D.length() &lt; 0.85</code>，避免「拖得越远越转不动」；无相邻层或唯一候选时直接放行。</li>
+  </ul>
+
+  <h3 id="inter-pyra">8.3 pyraDetermine（金字塔判定）</h3>
+  <ul>
+    <li>转轴 = 拖拽所朝向的<strong>顶点轴</strong>（4 条 <code>PYRA_AXES</code> 之一）。</li>
+    <li>层号同上，取抓取块在该顶点轴的 slab；sign 由顶点轴与抓取点速度点积决定。</li>
+    <li>valid 判定用绝对阈值 <code>drag3D.length() &gt; PYRA_DRAG_THRESHOLD(0.4)</code>。</li>
+  </ul>
+
+  <!-- ============ 9 ============ -->
+  <h2 class="sec" id="ops">9. 打乱 / 撤销 / 复原</h2>
+  <ul>
+    <li><strong>打乱 scramble</strong>：动态随机——随机面（避开连续同面）+ 随机层（<code>1..MEGA_K</code> / <code>1..PYRA_ORDER</code>，含中间层）+ 随机方向；步数随阶数增大（五魔方 <code>40*MEGA_K</code>，金字塔 <code>20+PYRA_ORDER*4</code>）。用 <code>waitRotate</code> 递归串接。</li>
+    <li><strong>撤销 undoLast</strong>：对 <code>history</code> 末尾一步取反 <code>sign</code> 后 <code>startLayerRotation</code>，并从 history 弹出。</li>
+    <li><strong>复原 reset</strong>：把所有块 <code>position/quaternion/coords/center/slabs</code> 拷回 <code>initial*</code> 备份，清空 history、步数、计时、操作日志。</li>
+    <li><strong>复原判定 checkSolved</strong>：立方体比每块 <code>coords</code> 是否等于 <code>initialCoords</code>；五魔方比每面 11 张贴纸颜色集合（灰块跳过）；金字塔类似。成功则 <code>stopRun()</code>。</li>
+  </ul>
+
+  <!-- ============ 10 ============ -->
+  <h2 class="sec" id="timer">10. 计时与步数</h2>
+  <pre><code><span class="kw">let</span> timer = { running:false, start:0, elapsed:0, id:null };
+<span class="cm">// startRun(): running=true, start=performance.now(), 启动累加 interval</span>
+<span class="cm">// stopRun(): elapsed += now-start, running=false, 清 interval</span>
+<span class="cm">// resetRun(): elapsed=0, running=false</span></code></pre>
+  <ul>
+    <li>首次有效操作 <code>startRun()</code> 开始计时；复原成功 <code>stopRun()</code> 停止。</li>
+    <li>步数 <code>moveCount</code> 与 <code>history[]</code>（每步 <code>{axis, layer, sign, label, t}</code>）随转动更新；<code>notationOf</code> 生成可读记号（立方体 R/L/U/D…、五魔方面字母 A~L、金字塔顶点轴）。</li>
+  </ul>
+  <div class="warn"><span class="tag v">v1.2.3 修复</span> 正常运行时 <code>timer.elapsed</code> 一直为 0（仅 <code>stopRun</code> 才累加进行中这段）。原存档只存 <code>elapsed</code>，刷新后计时归零。现 <code>saveState</code> 折入 <code>performance.now()−timer.start</code> 这段实时计时，恢复后保留已用时间。</div>
+
+  <!-- ============ 11 ============ -->
+  <h2 class="sec" id="persist">11. 持久化</h2>
+  <p>末尾独立 IIFE 实现自动存档/恢复，key <code>rubik_state_v1</code>，业务代码无感知。</p>
+
+  <h3 id="persist-format">11.1 存档格式（紧凑）</h3>
+  <pre><code>{ v:1, mode, order,
+  bg, moveCount,
+  elapsed: timer.elapsed + (timer.running ? performance.now()-timer.start : 0),
+  history: [ { a:[x,y,z], layer, sign, label, t }, ... ],
+  cam: { p:[x,y,z], t:[x,y,z] } }</code></pre>
+  <div class="note">紧凑存档<strong>只存操作历史 + 元信息</strong>，不写逐块浮点坐标（体积更小、无漂移）。旧存档若含 <code>cubies</code> 且历史缺失，则在恢复时回退到逐块坐标恢复（兼容过渡）。</div>
+
+  <h3 id="persist-restore">11.2 恢复重放 applyRestore</h3>
+  <ol>
+    <li>按 <code>st.mode</code> 调 <code>setMode</code>（内部重建并重置记录）；按 <code>st.order</code> 调 <code>setOrder</code>（同步输入框与 UI）。</li>
+    <li><code>fitCamera()</code> 适配屏幕。</li>
+    <li>按 <code>history</code> 顺序用 <code>waitRotate(axis, layer, sign)</code> <strong>重放</strong>重建状态（与正式转动数学完全一致）。</li>
+    <li>重放不写 history，手动把 history/moveCount/timer/cam/bg 补回；恢复计时不自动 running（保持暂停）。</li>
+    <li>回退路径：无 history 时按旧存档逐块坐标（<code>p/q/co/ce/sl</code>）恢复，并要求块数匹配。</li>
+  </ol>
+
+  <h3 id="persist-backend">11.3 后端抽象</h3>
+  <ul>
+    <li><code>getBackend()</code>：检测到 <code>window.AppInventor.setWebViewString</code> 用 <code>appinventor</code>，否则 <code>localStorage</code>。</li>
+    <li><code>rawGet/rawSet/rawRemove</code>：业务不感知后端。保存 → <code>setWebViewString</code> 触发 App 端落地；读取 → <code>getWebViewString()</code>。</li>
+    <li><strong>保存时机</strong>：包装 <code>finishRotation/setOrder/setMode</code>，每次变更后 <code>saveSoon()</code> 防抖 200ms；背景变化、<code>pagehide/visibilitychange/beforeunload</code> 立即 <code>saveState</code>。<code>isRotating</code> 中跳过保存避免半步状态。</li>
+    <li><strong>启动恢复</strong>：<code>startupRestore()</code> 先即时恢复；App Inventor 下再轮询 <code>getWebViewString()</code> 最多 ~3.6s，等待 App 在 <code>Screen.Initialize</code> 写入。</li>
+  </ul>
+
+  <!-- ============ 12 ============ -->
+  <h2 class="sec" id="ai">12. App Inventor 集成</h2>
+  <p>App Inventor <strong>WebViewer</strong> 以 <code>file://</code> 打开资源内 <code>index.html</code> 时，部分 Android WebView 禁用/清空 <code>localStorage</code>。本应用检测到 <code>window.AppInventor</code> 即改用 <code>WebViewString</code> 桥接，真正持久化由 App 侧 <strong>TinyDB</strong> 完成。</p>
+  <p>App 端三件事：① 把 <code>index.html</code> 放进 Assets；② <code>Screen1.Initialize</code> 先从 TinyDB 读出喂给 <code>WebViewString</code>，再把 <code>HomeUrl</code> 设为完整路径 <code>file:///android_asset/index.html</code>；③ <code>WebViewStringChange</code> 中把新值写回 TinyDB（不必再回头 <code>set WebViewString</code>）。同一份 <code>index.html</code> 在普通浏览器仍走 <code>localStorage</code>。</p>
+
+  <!-- ============ 13 ============ -->
+  <h2 class="sec" id="ref">13. 函数 / 常量速查</h2>
+  <table>
+    <tr><th>函数/常量</th><th>位置(约)</th><th>作用</th></tr>
+    <tr><td><code>buildCube / buildMegaminx / buildPyraminx</code></td><td>1498 / 1759 / 2021</td><td>构造各模式的 cubies 集合。</td></tr>
+    <tr><td><code>buildPuzzle()</code></td><td>2232</td><td>按 MODE 调度上述三者并清理旧块/外壳。</td></tr>
+    <tr><td><code>turnAngle()</code></td><td>2247</td><td>当前模式单步转角。</td></tr>
+    <tr><td><code>selectMoved(axis, layerCoord)</code></td><td>2249</td><td>按转轴+带符号层号选参与块（★sign 修复 v1.2.1）。</td></tr>
+    <tr><td><code>megaDetermine / pyraDetermine</code></td><td>2310 / 2128</td><td>拖拽→转轴/层/sign/valid 判定。</td></tr>
+    <tr><td><code>startLayerRotation(axis,layer,sign,record)</code></td><td>2860</td><td>发起动画转动。</td></tr>
+    <tr><td><code>animate / finishRotation</code></td><td>2911 / 2886</td><td>每帧动画与落定（刷新 coords/center/slabs）。</td></tr>
+    <tr><td><code>waitRotate(axis,layer,sign,cb)</code></td><td>3039</td><td>无动画即时转动（打乱/复原/重放）。</td></tr>
+    <tr><td><code>setOrder(n) / setMode(m)</code></td><td>3090 / 3185</td><td>切阶/切模式（重建+重置记录+落盘）。</td></tr>
+    <tr><td><code>scramble / undoLast / reset / checkSolved</code></td><td>2971 / 2848 / 3060 / 2937</td><td>打乱/撤销/复原/复原判定。</td></tr>
+    <tr><td><code>startRun / stopRun / resetRun</code></td><td>2712 / 2718 / 2725</td><td>计时控制。</td></tr>
+    <tr><td><code>saveState / applyRestore / startupRestore</code></td><td>3279 / 3312 / 3484</td><td>存档/恢复/启动恢复（持久化 IIFE）。</td></tr>
+    <tr><td><code>MEGA_NORMALS / MEGA_AXES / MEGA_K / MEGA_T</code></td><td>—</td><td>五魔方 12 面法线/轴/每端层数/分层阈值。</td></tr>
+    <tr><td><code>megaSlabOf / pyraSlabOf</code></td><td>1479 / 2000</td><td>体心→各轴带符号层号。</td></tr>
+    <tr><td><code>DRAG_THRESHOLD / MEGA_DRAG_THRESHOLD / PYRA_DRAG_THRESHOLD</code></td><td>1397 / 1425 / 1957</td><td>触发转层的最小拖拽距离（后两者=0.4）。</td></tr>
+  </table>
+
+  <!-- ============ 14 ============ -->
+  <h2 class="sec" id="todo">14. 已知问题 / 待办</h2>
+  <ul>
+    <li><strong>触屏视角旋转</strong>：内联 <code>OrbitControls</code> 的 <code>onPointerDown/Move/Up</code> 仅显式处理 <code>mouse/pen</code>（代码内留 <code>// TODO touch</code>）。魔方层的拖拽判定在捕获阶段、对 pointer 类型无关，故「转层」可触屏；但 OrbitControls 的鼠标分支未在触屏分支展开，触屏旋转视角/捏合的具体路径建议实测确认。</li>
+    <li>五魔方/金字塔复原判定为「逐面颜色一致」，未做「是否真的可解」的强校验；灰块已正确排除。</li>
+    <li>高阶（20 阶立方体/金字塔）cubie 数量大，纯同步构建与重放可能影响低端机首屏；可考虑分帧构建（目前为一次性同步）。</li>
+  </ul>
+
+  <!-- ============ 15 ============ -->
+  <h2 class="sec" id="changelog">15. 版本历史</h2>
+  <table>
+    <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>1.2.3</code></td><td>修复计时持久化：存档折入 <code>now−start</code> 实时计时，刷新后不再归零。</td></tr>
+    <tr><td><code>1.2.2</code></td><td>持久化改进：紧凑存档（只存操作历史+元信息），恢复用 <code>waitRotate</code> 重放，无坐标漂移、体积更小。</td></tr>
+    <tr><td><code>1.2.1</code></td><td>修复五魔方对跖面误转（<code>selectMoved</code> 恢复带符号层号 <code>sign*m</code>）。</td></tr>
+    <tr><td><code>1.2.0</code></td><td>新增金字塔魔方（黄底标准配色、顶点轴、默认更大显示）。</td></tr>
+    <tr><td><code>1.1.12</code></td><td>五魔方扩至 10 阶；底部安全区四向避让；配色切换重置进度。</td></tr>
+    <tr><td><code>1.1.9</code></td><td>进度自动存档/恢复（localStorage）、iOS 安全区、阶数可直接输入。</td></tr>
+    <tr><td><code>1.1.0</code></td><td>背景色、自适应视角、动态打乱逻辑。</td></tr>
+  </table>
+
+  <p style="margin-top:40px;color:#777;font-size:13px;">— 文档由工程说明生成；实现以 <code>index.html</code> 源码为准。 —</p>
+</main>
+</div>
+</body>
+</html>
