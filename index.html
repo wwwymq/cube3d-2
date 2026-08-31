@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.0" name="app-version">
+<meta content="1.2.1" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -2251,15 +2251,18 @@ function selectMoved(axis, layerCoord) {
   if (MODE === 'mega' || MODE === 'pyra') {
     const axes = MODE === 'mega' ? MEGA_AXES : PYRA_AXES;
     const dotThr = MODE === 'mega' ? MEGA_LAYER_DOT : PYRA_LAYER_DOT;
-    let ai = -1;
+    let ai = -1, sign = 1;
     for (let i = 0; i < axes.length; i++) {
       const d = axes[i].u.dot(axis);
-      if (Math.abs(d) > 0.999) { ai = i; break; }
+      if (Math.abs(d) > 0.999) { ai = i; sign = d > 0 ? 1 : -1; break; }
     }
     if (ai >= 0) {
       // 层号：1 = 最外层（金字塔为尖端），未指定（如打乱）时按最外层
       const m = (Number.isFinite(layerCoord) && layerCoord >= 1) ? layerCoord : 1;
-      for (const c of cubies) if (c.userData.slabs[ai] === m) out.push(c);
+      // ★ 带符号层号：axis 若指向某轴对跖端（d<0），sign=-1，
+      //   否则会恒选正端层 → 抓一面却转对跖面的 bug。金字塔轴恒正向，sign=+1 无影响。
+      //   灰块也要随层一起转（PYRA 同样），这里不能排除。
+      for (const c of cubies) if (c.userData.slabs[ai] === sign * m) out.push(c);
       return out;
     }
     for (const c of cubies) if (c.userData.coords.dot(axis) > dotThr) out.push(c);
