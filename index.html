@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.4" name="app-version">
+<meta content="1.2.5" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -2974,6 +2974,16 @@ document.getElementById('undo').addEventListener('click', undoLast);
 
 document.getElementById('scramble').addEventListener('click', () => {
   if (isRotating) return;
+  // 先回到当前模式的已复原状态，保证打乱始终以复原态为基准（连续两次打乱不会相互叠加，恢复才能精确重放）
+  for (const c of cubies) {
+    c.position.copy(c.userData.initialPos);
+    c.quaternion.copy(c.userData.initialQuat);
+    c.userData.coords.copy(c.userData.initialCoords);
+    if (c.userData.initialCenter) {
+      c.userData.center.copy(c.userData.initialCenter);
+      c.userData.slabs = c.userData.initialSlabs.slice();
+    }
+  }
   history.length = 0;
   moveCount = 0;
   movesEl.textContent = '0';

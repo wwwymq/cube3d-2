@@ -86,7 +86,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 · 工程说明</h1>
-  <span class="ver">app-version 1.2.4</span>
+  <span class="ver">app-version 1.2.5</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、三种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -349,6 +349,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">15. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>1.2.5</code></td><td>修复连续两次打乱后恢复异常：打乱前先重置到复原态，使打乱以复原态为基准。</td></tr>
     <tr><td><code>1.2.4</code></td><td>修复打乱状态不持久化：打乱每步写入带 <code>scramble</code> 标记的 history，恢复按完整历史重放。</td></tr>
     <tr><td><code>1.2.3</code></td><td>修复计时持久化：存档折入 <code>now−start</code> 实时计时，刷新后不再归零。</td></tr>
     <tr><td><code>1.2.2</code></td><td>持久化改进：紧凑存档（只存操作历史+元信息），恢复用 <code>waitRotate</code> 重放，无坐标漂移、体积更小。</td></tr>
