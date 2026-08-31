@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.3" name="app-version">
+<meta content="1.2.4" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -2733,7 +2733,7 @@ function updateRecordBar() {
     return;
   }
   // 显示所有步骤，空格分隔，框内滚动查看
-  recordBar.value = history.map(h => h.label).join(' ');
+  recordBar.value = history.filter(h => !h.scramble).map(h => h.label).join(' ');
   // 自动滚动到末尾
   recordBar.scrollTop = recordBar.scrollHeight;
   if (recordBar.scrollHeight <= recordBar.clientHeight) {
@@ -2747,6 +2747,10 @@ function addHistory(axis, layer, sign) {
   const label = notationOf(axis, layer, sign);
   history.push({ axis: axis.clone(), layer, sign, label, t: timer.elapsed + (timer.running ? performance.now() - timer.start : 0) });
   updateRecordBar();
+}
+// 打乱步骤写入 history（带 scramble 标记）：仅用于持久化重放，不计入步数、不显示在操作记录栏
+function recordScrambleMove(axis, layer, sign) {
+  history.push({ axis: axis.clone(), layer, sign, label: notationOf(axis, layer, sign), t: 0, scramble: true });
 }
 
 // ---------- 操作日志（拖动 + 判定信息） ----------
@@ -2982,14 +2986,16 @@ document.getElementById('scramble').addEventListener('click', () => {
     let count = 0, last = -1;
     const total = 40 * MEGA_K; // 每层都要充分打乱，阶数越高（层数 K 越多）步数越多
     const doOne = () => {
-      if (count >= total) { checkSolved(); return; }
+      if (count >= total) { checkSolved(); if (typeof window.__rubikSave === 'function') window.__rubikSave(); return; }
       let fi;
       do { fi = Math.floor(Math.random() * MEGA_NORMALS.length); } while (fi === last);
       last = fi;
       // 随机选层：1=最外层 … MEGA_K=最内层；含中间层，避免只打乱最外层
       const layer = 1 + Math.floor(Math.random() * MEGA_K);
+      const sgn = Math.random() < 0.5 ? 1 : -1;
+      recordScrambleMove(MEGA_NORMALS[fi], layer, sgn);
       count++;
-      waitRotate(MEGA_NORMALS[fi], layer, Math.random() < 0.5 ? 1 : -1, doOne);
+      waitRotate(MEGA_NORMALS[fi], layer, sgn, doOne);
     };
     doOne();
     return;
@@ -2998,11 +3004,13 @@ document.getElementById('scramble').addEventListener('click', () => {
   if (MODE === 'pyra') {
     let count = 0; const total = 20 + PYRA_ORDER * 4; let last = -1;
     const doOne = () => {
-      if (count >= total) { checkSolved(); return; }
+      if (count >= total) { checkSolved(); if (typeof window.__rubikSave === 'function') window.__rubikSave(); return; }
       let ai; do { ai = Math.floor(Math.random() * 4); } while (ai === last); last = ai;
       const layer = 1 + Math.floor(Math.random() * PYRA_ORDER);
+      const sgn = Math.random() < 0.5 ? 1 : -1;
+      recordScrambleMove(PYRA_AXES[ai].u, layer, sgn);
       count++;
-      waitRotate(PYRA_AXES[ai].u, layer, Math.random() < 0.5 ? 1 : -1, doOne);
+      waitRotate(PYRA_AXES[ai].u, layer, sgn, doOne);
     };
     doOne();
     return;
@@ -3022,7 +3030,7 @@ document.getElementById('scramble').addEventListener('click', () => {
   const total = 18 + ORDER * 5; // 阶数越高步数越多
   let lastAxis = -1;
   const doOne = () => {
-    if (count >= total) { checkSolved(); return; }
+    if (count >= total) { checkSolved(); if (typeof window.__rubikSave === 'function') window.__rubikSave(); return; }
     let ai;
     do { ai = Math.floor(Math.random() * 3); }
     while (ai === lastAxis); // 避免连续同一轴
@@ -3030,6 +3038,7 @@ document.getElementById('scramble').addEventListener('click', () => {
     const layer = layers[Math.floor(Math.random() * layers.length)];
     const sign = Math.random() < 0.5 ? 1 : -1;
     lastAxis = ai;
+    recordScrambleMove(axis, layer, sign);
     count++;
     waitRotate(axis, layer, sign, doOne);
   };
@@ -3293,7 +3302,7 @@ window.addEventListener('resize', () => {
         elapsed: (timer && typeof timer.elapsed === 'number')
           ? timer.elapsed + (timer.running ? performance.now() - timer.start : 0) : 0,
         history: (history || []).map(function (h) {
-          return { a: [R(h.axis.x), R(h.axis.y), R(h.axis.z)], layer: h.layer, sign: h.sign, label: h.label, t: h.t };
+          return { a: [R(h.axis.x), R(h.axis.y), R(h.axis.z)], layer: h.layer, sign: h.sign, label: h.label, t: h.t, sc: h.scramble ? 1 : 0 };
         }),
         cam: {
           p: [R(camera.position.x), R(camera.position.y), R(camera.position.z)],
@@ -3357,7 +3366,7 @@ window.addEventListener('resize', () => {
       history.length = 0;
       for (var k = 0; k < (st.history ? st.history.length : 0); k++) {
         var h = st.history[k];
-        history.push({ axis: new THREE.Vector3(h.a[0], h.a[1], h.a[2]), layer: h.layer, sign: h.sign, label: h.label, t: h.t });
+        history.push({ axis: new THREE.Vector3(h.a[0], h.a[1], h.a[2]), layer: h.layer, sign: h.sign, label: h.label, t: h.t, scramble: h.sc ? true : false });
       }
       moveCount = st.moveCount || 0;
       movesEl.textContent = String(moveCount);
