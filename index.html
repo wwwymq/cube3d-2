@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.7" name="app-version">
+<meta content="1.2.8" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -2589,13 +2589,15 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'touch') {
     activeTouches.add(e.pointerId);
     touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    // 第二根及以上手指：进入双指捏合缩放
+    // 第二根及以上手指：进入双指手势（捏合缩放 + 质心拖动旋转）
     if (activeTouches.size > 1) {
       dragState.down = false;
       viewDrag.active = true;
       viewDrag.mode = 'pinch';
       const pts = [...touchPoints.values()];
       viewDrag.pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      viewDrag.lastX = (pts[0].x + pts[1].x) / 2; // 记录质心，用于拖动旋转
+      viewDrag.lastY = (pts[0].y + pts[1].y) / 2;
       return;
     }
   } else if (e.button !== 0) {
@@ -2690,8 +2692,13 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     if (viewDrag.mode === 'pinch' && touchPoints.size >= 2) {
       const pts = [...touchPoints.values()];
       const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-      if (viewDrag.pinchDist > 0 && d > 0) zoomView(viewDrag.pinchDist / d);
+      if (viewDrag.pinchDist > 0 && d > 0) zoomView(viewDrag.pinchDist / d); // 捏合缩放
       viewDrag.pinchDist = d;
+      // 双指质心位移 -> 旋转视角
+      const cx = (pts[0].x + pts[1].x) / 2, cy = (pts[0].y + pts[1].y) / 2;
+      const dx = cx - viewDrag.lastX, dy = cy - viewDrag.lastY;
+      viewDrag.lastX = cx; viewDrag.lastY = cy;
+      if (dx || dy) rotateView(dx, dy);
     } else if (viewDrag.mode === 'rotate') {
       const dx = e.clientX - viewDrag.lastX;
       const dy = e.clientY - viewDrag.lastY;
