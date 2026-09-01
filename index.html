@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.9" name="app-version">
+<meta content="1.2.10" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1329,7 +1329,8 @@ let viewMaxDist = 18;
 const VIEW_TARGET = new THREE.Vector3(0, 0, 0);
 
 // 自适应：根据屏幕宽高比调整相机距离/视口，保证魔方（含余量）完整可见
-function fitCamera() {
+// keepOrientation=true 时只按当前画布真实尺寸重算观察距离，保留当前视角朝向（用于载入后保持姿态的再适配）
+function fitCamera(keepOrientation) {
   // 画布容器即真正的绘图区（菜单与画布同层布局、互不重叠），直接按其尺寸适配
   const w = Math.max(app.clientWidth, 1);
   const h = Math.max(app.clientHeight, 1);
@@ -1341,7 +1342,6 @@ function fitCamera() {
 
   camera.aspect = aspect;
   const dist = base * 1.12; // 余量
-  camera.position.copy(CAMERA_DIR).multiplyScalar(dist);
   // 动态设置 near/far，防止高阶魔方因距离过远被 far 平面截断
   const farCorner = dist + half * Math.sqrt(3);
   camera.near = Math.min(0.1, dist * 0.002);
@@ -1351,12 +1351,19 @@ function fitCamera() {
   viewMinDist = dist * 0.5;
   viewMaxDist = Math.min(camera.far * 0.7, dist * 3.0);
   controls.target.set(0, 0, 0);
-  // 定向到原点并要求出相机姿态，再落到自有 trackball 状态
-  camera.position.copy(CAMERA_DIR).multiplyScalar(dist);
-  camera.up.set(0, 1, 0);
-  camera.lookAt(VIEW_TARGET);
-  setViewFromCamera();
-  applyView();
+
+  if (keepOrientation) {
+    // 保持当前视角朝向（viewQuat 已含恢复出的姿态），仅按真实画布尺寸重算观察距离
+    viewDist = Math.max(viewMinDist, Math.min(viewMaxDist, dist));
+    applyView();
+  } else {
+    // 定向到原点并要求出相机姿态，再落到自有 trackball 状态
+    camera.position.copy(CAMERA_DIR).multiplyScalar(dist);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(VIEW_TARGET);
+    setViewFromCamera();
+    applyView();
+  }
 }
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -1383,6 +1390,7 @@ function applyView() {
 }
 function setViewFromCamera() {
   viewQuat.copy(camera.quaternion);
+  viewQuat.normalize(); // 防止恢复出的姿态带细微长度误差，累积后导致漂移/变形
   viewDist = camera.position.distanceTo(VIEW_TARGET);
 }
 function rotateView(dx, dy) {
@@ -1391,6 +1399,7 @@ function rotateView(dx, dy) {
   const qYaw = new THREE.Quaternion().setFromAxisAngle(up, -dx * ROT_SPEED);
   const qPitch = new THREE.Quaternion().setFromAxisAngle(right, -dy * ROT_SPEED);
   viewQuat.premultiply(qYaw).premultiply(qPitch); // 在屏幕坐标系下累积旋转
+  viewQuat.normalize(); // 每次累积后归一化，避免浮点误差累积使四元数失范——否则相机带缩放、物体变形/飞出
   applyView();
 }
 function zoomView(factor) {
@@ -3431,7 +3440,6 @@ window.addEventListener('resize', () => {
         window.setOrder(order);
       }
       if (!hasGlobals()) return false;
-      fitCamera();
 
       // 重建状态：优先「重放操作历史」重建（紧凑存档、无浮点漂移、与转动逻辑完全一致）。
       // setMode/setOrder 已把谜题建为「已复原」的初始态，这里按 history 顺序重放即可。
@@ -3473,14 +3481,15 @@ window.addEventListener('resize', () => {
       var bg = document.getElementById('bgColor');
       if (bg && st.bg) bg.value = st.bg;
       if (scene && scene.background && scene.background.set && st.bg) scene.background.set(st.bg);
-      if (st.cam) {
-        camera.position.fromArray(st.cam.p);
-        if (controls && controls.target) controls.target.fromArray(st.cam.t);
-        if (st.cam.q) camera.quaternion.fromArray(st.cam.q); // 新存档：直接恢复姿态
-        else camera.lookAt(VIEW_TARGET);                      // 旧存档：由位置回推朝向
+      // 载入后按当前画布真实尺寸重新适配，同时保持已恢复的视角朝向（修复部分平台初始画布不居中）
+      if (st.cam && st.cam.q) {
+        camera.quaternion.fromArray(st.cam.q); // 新存档：直接恢复姿态（保持姿态）
+        setViewFromCamera();                   // 仅取朝向，观察距离由下面 fit 重算
+      } else if (st.cam) {
+        camera.lookAt(VIEW_TARGET);            // 旧存档：由位置回推朝向
         setViewFromCamera();
-        applyView();
       }
+      fitCamera(true); // 保持当前视角朝向做屏幕适应（无存档相机时保持默认朝向）
       updateRecordBar();
       checkSolved();
       // 重新落盘一次（避免嵌套 saveSoon 在恢复中途被 setOrder 包装触发时写到半成品）
@@ -3610,6 +3619,9 @@ window.addEventListener('resize', () => {
     }
   }
   startupRestore();
+  // 部分平台（如 App WebView）初始布局/安全区未就绪时画布不居中：资源加载完成、布局稳定后
+  // 再按真实画布尺寸适配一次，并保持当前视角朝向（载入时已恢复的姿态不会被重置）。
+  window.addEventListener('load', function () { fitCamera(true); });
   window.__rubikSave = saveState;
   window.__rubikRestore = restoreState;
   window.__rubikClearSave = clearSave;

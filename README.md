@@ -30,6 +30,10 @@ python3 -m http.server 8123
 
 ## 版本
 
+- v1.2.10
+  - 重要经验（两条）：
+    1. **四元数 trackball 累积必须每次归一化**：连续拖拽旋转时 `viewQuat` 用 `premultiply` 不断累积，浮点误差会使其逐渐失范（不再是单位四元数）。非单位四元数在 `applyView` 中会让相机偏移向量被悄悄缩放（距离漂移）、并令 `camera.matrixWorld` 带缩放→整个场景被渲染缩放、变形、偏离原点、飞出屏幕。修复：在 `rotateView` 与 `setViewFromCamera` 累积后都 `normalize()`。
+    2. **载入后保持姿态做屏幕适应**：部分平台（如 App WebView）初始布局/安全区未就绪，`fitCamera` 在启动时用错误画布尺寸算出的距离会让画布不居中；而旧逻辑 `fitCamera` 会无条件把朝向重置为默认 `CAMERA_DIR`，覆盖掉存档恢复的视角。修复：`fitCamera` 增加 `keepOrientation` 参数（为 `true` 时只按当前真实画布尺寸重算观察距离、保留 `viewQuat` 朝向）；`applyRestore` 改为先恢复相机姿态再 `fitCamera(true)`；并新增 `window.load` 后一次 `fitCamera(true)` 兜底，确保任意平台载入后居中且姿态不变。
 - v1.2.9
   - 修复 App（WebView）下「复原态退出再重载（无操作记录）卡顿约 3.6s 无法操作」：`startupRestore` 在 App 环境会轮询 `WebViewString` 等待 App 写入存档，但 `applyRestore` 对「无 history 且无逐块坐标」的复原态存档一律 `return false`，导致轮询跑满 24×150ms=3.6s 才停（有操作记录时因能成功恢复而立即返回，故不卡）。新增 `peekValidSave()`：只要 App 已写入有效存档（即便只是复原态、无记录）即短路停止轮询。浏览器侧行为不变；并顺带避免无记录且阶数≠默认时 3.6s 内被反复 `setOrder` 重建 24 次。
 - v1.2.8
