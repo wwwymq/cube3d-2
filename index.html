@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.5" name="app-version">
+<meta content="1.2.6" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -441,11 +441,28 @@
 
 						}
 
-					} // restrict phi to be between desired limits
+					} // restrict phi（已改为无限垂直旋转：允许越过极点，保持连续无界）
 
-
-					spherical.phi = Math.max( scope.minPolarAngle, Math.min( scope.maxPolarAngle, spherical.phi ) );
-					spherical.makeSafe();
+					// setFromVector3 会把越过极点的 phi 折叠回 [0,π] 并令 theta 翻转 ±π，
+					// 这里检测该折叠并反向补偿，使垂直方向可连续无限旋转。
+					if ( scope._lastPhi !== undefined && scope._lastTheta !== undefined ) {
+						let dTheta = spherical.theta - scope._lastTheta;
+						let dPhi = spherical.phi - scope._lastPhi;
+						while ( dTheta >  Math.PI ) dTheta -= 2 * Math.PI;
+						while ( dTheta < -Math.PI ) dTheta += 2 * Math.PI;
+						while ( dPhi >  Math.PI ) dPhi -= 2 * Math.PI;
+						while ( dPhi < -Math.PI ) dPhi += 2 * Math.PI;
+						// 当且仅当 phi 与 theta 同时跳变约 ±π 时，判定为越极点折叠
+						if ( Math.abs( Math.abs( dTheta ) - Math.PI ) < 1e-2 && Math.abs( Math.abs( dPhi ) - Math.PI ) < 1e-2 ) {
+							spherical.phi = 2 * Math.PI - spherical.phi;       // 反折到连续空间 (π, 2π)
+							spherical.theta -= ( dTheta > 0 ? 2 * Math.PI : -2 * Math.PI ); // 消去 ±π 跳变
+						}
+					}
+					scope._lastPhi = spherical.phi;
+					scope._lastTheta = spherical.theta;
+					// 仅防止恰好落在极点造成万向锁，允许 phi 在 (0,2π) 内连续变化
+					const _PHI_EPS = 1e-6;
+					spherical.phi = Math.max( _PHI_EPS, Math.min( 2 * Math.PI - _PHI_EPS, spherical.phi ) );
 					spherical.radius *= scale; // restrict radius to be between desired limits
 
 					spherical.radius = Math.max( scope.minDistance, Math.min( scope.maxDistance, spherical.radius ) ); // move target to panned location
