@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.8" name="app-version">
+<meta content="1.2.9" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -3590,6 +3590,11 @@ window.addEventListener('resize', () => {
     var st = safeGet();
     return st ? applyRestore(st) : false;
   }
+  // 仅判断「是否存在一份有效的存档」（不关心能否重放），用于 App 轮询时提前终止
+  function peekValidSave() {
+    var st = safeGet();
+    return !!(st && st.v === 1 && Number.isFinite(st.order) && st.order >= 2 && st.order <= 20);
+  }
   function startupRestore() {
     if (restoreState()) { toast('已恢复上次进度'); return; }
     // App Inventor：WebViewString 由 App 在 Screen.Initialize 中稍后写入，轮询等待其就绪
@@ -3597,7 +3602,10 @@ window.addEventListener('resize', () => {
       var tries = 0;
       (function poll() {
         if (restoreState()) { toast('已恢复上次进度'); return; }
-        if (++tries < 24) setTimeout(poll, 150); // 最多约 3.6s
+        // 关键修复：App 已写入有效存档（即便只是复原态、无操作记录），
+        // 不存在可重放内容，再等也不会有变化，立即停止轮询，避免傻等满 3.6s 造成「卡住无法操作」。
+        if (peekValidSave()) return;
+        if (++tries < 24) setTimeout(poll, 150); // 最多约 3.6s（仍兜底等待 App 首次写入）
       })();
     }
   }
