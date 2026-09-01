@@ -104,7 +104,7 @@
   <!-- ============ 2 ============ -->
   <h2 class="sec" id="stack">2. 技术栈与运行</h2>
   <ul>
-    <li><strong>渲染</strong>：three.js（<code>THREE.PerspectiveCamera</code> + <code>WebGLRenderer</code>），视角控制用内联改造版 <code>OrbitControls</code>。</li>
+    <li><strong>渲染</strong>：three.js（<code>THREE.PerspectiveCamera</code> + <code>WebGLRenderer</code>）。视角控制为<strong>自研四元数 trackball</strong>（<code>viewQuat</code> 累积朝向、<code>viewDist</code> 控制距离），绕相机自身轴旋转，回避球坐标在极点的万向锁；内联 <code>OrbitControls</code> 现已停用旋转/缩放/平移，仅保留实例占位。</li>
     <li><strong>无依赖/无构建</strong>：three.js 以 UMD 形式内联在 <code>&lt;script&gt;</code> 中，业务代码为普通 ES5/ES6 脚本块。</li>
     <li><strong>运行</strong>：浏览器直接打开 <code>index.html</code> 即可；或本地服务器 <code>python3 -m http.server 8123</code> 后访问 <code>http://localhost:8123/index.html</code>。</li>
     <li><strong>存储</strong>：<code>localStorage</code>（key <code>rubik_state_v1</code>）；在 App Inventor WebView 中自动回退到 <code>WebViewString</code> 桥接。</li>
@@ -130,7 +130,7 @@
       <ul>
         <li><code>scene / camera / renderer / cubeGroup</code></li>
         <li><code>fitCamera()</code> 自适应缩放</li>
-        <li><code>OrbitControls</code> 视角/缩放</li>
+        <li>自有 trackball 视角/缩放（<code>applyView / rotateView / zoomView</code>）</li>
         <li>贴纸：<code>PlaneGeometry</code> 贴在 <code>BoxGeometry</code> 表面</li>
       </ul>
     </div>
@@ -153,7 +153,7 @@
   <ul>
     <li>单一透视相机，近大远小。贴纸是贴在方块表面的彩色面片，贴纸间距露出近黑底色 <code>0x080808</code> 形成网格黑边（<code>polygonOffset</code> 防止 z-fighting）。</li>
     <li><code>fitCamera()</code>：动态测量顶部栏与底部面板的真实占高（含安全区），反推相机后退距离，并动态设置 <code>near/far</code>，防止高阶被远裁剪面截断。每次切阶/切模式/重置视角/窗口 resize 都调用。</li>
-    <li>视角控制：内联 <code>OrbitControls</code>，左键/单指拖动旋转视角、滚轮/双指捏合缩放。</li>
+    <li>视角控制：自有<strong>四元数 trackball</strong>。空白处/单指拖动绕相机自身「右轴 + 上轴」旋转视角，任意方向（含越过上/下极点）均平滑无跳变、无万向锁；滚轮缩放、双指捏合缩放（<code>zoomView</code> 夹在 <code>[viewMinDist, viewMaxDist]</code>）。每帧 <code>applyView()</code> 由 <code>viewQuat</code> 重建相机位置与朝向，相机本地 −Z 始终指向 <code>VIEW_TARGET</code>（原点）。<code>fitCamera()</code> 与存档恢复都通过 <code>setViewFromCamera()</code> 把当前相机落回 trackball 状态。</li>
   </ul>
 
   <!-- ============ 6 ============ -->
@@ -239,10 +239,17 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="inter">8. 交互：拖拽转层</h2>
   <h3 id="inter-flow">8.1 事件流</h3>
   <ol>
-    <li><code>pointerdown</code>（<strong>捕获阶段</strong>，早于 OrbitControls）：射线拾取魔方。命中 → <code>controls.enabled = false</code>（让 OrbitControls 的 <code>onPointerDown</code> 直接 return，不抢事件），并记录命中面法线 <code>faceNormal</code> 与「被点中面所在平面」<code>dragState.plane</code>。空白处按下则保持视角控制。</li>
-    <li><code>pointermove</code>：用指针射线与 <code>dragState.plane</code> 求交，得到透视无关的 3D 拖拽向量 <code>drag3D</code>。超阈值 <code>thr</code> 才置 <code>validDrag=true</code>（阈值仅判「是否有意拖动」，<strong>不在移动中触发转动</strong>）。每帧调用 <code>megaDetermine/pyraDetermine</code>（或立方体判定）实时算 <code>det</code>。</li>
-    <li><code>pointerup/cancel</code> → <code>endPointer</code>：仅当 <code>validDrag &amp;&amp; det.valid</code> 时触发 <code>startLayerRotation</code>，并记录操作日志 <code>logOperation</code>。</li>
+    <li><code>pointerdown</code>（<strong>捕获阶段</strong>）：射线拾取魔方。命中 → 进入「转层」分支（记录命中面法线 <code>faceNormal</code> 与「被点中面所在平面」<code>dragState.plane</code>）；空白处按下则进入「自由视角」分支（<code>viewDrag.mode='rotate'</code>，由自有 trackball 接管，与转层互不干扰）。<code>OrbitControls</code> 旋转已停用，故两分支不存在事件抢占。</li>
+    <li><code>pointermove</code>：用指针射线与 <code>dragState.plane</code> 求交，得到透视无关的 3D 拖拽向量 <code>drag3D</code>。超阈值 <code>thr</code> 才置 <code>validDrag=true</code>（阈值仅判「是否有意拖动」，<strong>不在移动中触发转动</strong>）。每帧调用 <code>megaDetermine/pyraDetermine</code>（或立方体判定）实时算 <code>det</code>。若当前在「自由视角」分支，则按位移调用 <code>rotateView(dx,dy)</code>；双指手势进入 <code>viewDrag.mode='pinch'</code>，按两指间距变化调用 <code>zoomView</code>。</li>
+    <li><code>pointerup/cancel</code> → <code>endPointer</code>：仅当 <code>validDrag &amp;&amp; det.valid</code> 时触发 <code>startLayerRotation</code>，并记录操作日志 <code>logOperation</code>；并清理触点，单指离场结束视角拖拽。</li>
   </ol>
+  <h3 id="inter-view">8.1.1 自由视角（trackball）</h3>
+  <ul>
+    <li>状态：<code>viewQuat</code>（相机朝向四元数）、<code>viewDist</code>（到原点的距离）、<code>VIEW_TARGET</code>（原点）。</li>
+    <li><code>rotateView(dx,dy)</code>：取相机局部「上轴」「右轴」（<code>viewQuat</code> 作用于 (0,1,0)/(1,0,0)），分别绕两轴累加 <code>-dx*ROT_SPEED</code> / <code>-dy*ROT_SPEED</code>，<code>viewQuat.premultiply(...)</code> 后在屏幕坐标系累积；因始终绕相机自身轴旋转，越过上/下极点也平滑、无万向锁。</li>
+    <li><code>zoomView(f)</code>：<code>viewDist *= f</code> 并夹在 <code>[viewMinDist, viewMaxDist]</code>（由 <code>fitCamera</code> 按阶数设定）。</li>
+    <li><code>applyView()</code>：<code>position = VIEW_TARGET + viewQuat·(0,0,viewDist)</code>、<code>quaternion = viewQuat</code>；主循环每帧调用以维稳。存档存 <code>cam.q</code>（姿态四元数），恢复时 <code>setViewFromCamera()</code> 重建。</li>
+  </ul>
   <div class="note">面判定：五魔方/金字塔用被点中贴纸的 <code>localNormal</code> 经 <code>quaternion</code> 变换得世界法线，再 <code>nearestMegaFace/nearestPyraFace</code> 找最近面；立方体直接用命中点符号轴 (<code>sign(x/y/z)</code>)。</div>
 
   <h3 id="inter-mega">8.2 megaDetermine（五魔方判定核心）</h3>
@@ -340,7 +347,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <!-- ============ 14 ============ -->
   <h2 class="sec" id="todo">14. 已知问题 / 待办</h2>
   <ul>
-    <li><strong>触屏视角旋转</strong>：内联 <code>OrbitControls</code> 的 <code>onPointerDown/Move/Up</code> 仅显式处理 <code>mouse/pen</code>（代码内留 <code>// TODO touch</code>）。魔方层的拖拽判定在捕获阶段、对 pointer 类型无关，故「转层」可触屏；但 OrbitControls 的鼠标分支未在触屏分支展开，触屏旋转视角/捏合的具体路径建议实测确认。</li>
+    <li><strong>触屏视角旋转</strong>：已用自有 trackball 接管，单指空白拖动转视角、双指捏合缩放，均为 pointer 事件统一处理，不依赖 <code>OrbitControls</code> 的触屏分支，无需再实测确认。</li>
     <li>五魔方/金字塔复原判定为「逐面颜色一致」，未做「是否真的可解」的强校验；灰块已正确排除。</li>
     <li>高阶（20 阶立方体/金字塔）cubie 数量大，纯同步构建与重放可能影响低端机首屏；可考虑分帧构建（目前为一次性同步）。</li>
   </ul>
@@ -349,6 +356,8 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">15. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>1.2.7</code></td><td>视角控制重写为四元数 trackball：弃用 <code>OrbitControls</code> 旋转，<code>viewQuat</code> 累积朝向、绕相机自身轴旋转，根治越过极点万向锁跳动；存档新增相机姿态四元数 <code>cam.q</code>。</td></tr>
+    <tr><td><code>1.2.6</code></td><td>视角旋转尝试放开极角（已被 v1.2.7 的 trackball 取代）。</td></tr>
     <tr><td><code>1.2.5</code></td><td>修复连续两次打乱后恢复异常：打乱前先重置到复原态，使打乱以复原态为基准。</td></tr>
     <tr><td><code>1.2.4</code></td><td>修复打乱状态不持久化：打乱每步写入带 <code>scramble</code> 标记的 history，恢复按完整历史重放。</td></tr>
     <tr><td><code>1.2.3</code></td><td>修复计时持久化：存档折入 <code>now−start</code> 实时计时，刷新后不再归零。</td></tr>
