@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.6" name="app-version">
+<meta content="1.2.7" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -441,28 +441,11 @@
 
 						}
 
-					} // restrict phi（已改为无限垂直旋转：允许越过极点，保持连续无界）
+					} // restrict phi to be between desired limits
 
-					// setFromVector3 会把越过极点的 phi 折叠回 [0,π] 并令 theta 翻转 ±π，
-					// 这里检测该折叠并反向补偿，使垂直方向可连续无限旋转。
-					if ( scope._lastPhi !== undefined && scope._lastTheta !== undefined ) {
-						let dTheta = spherical.theta - scope._lastTheta;
-						let dPhi = spherical.phi - scope._lastPhi;
-						while ( dTheta >  Math.PI ) dTheta -= 2 * Math.PI;
-						while ( dTheta < -Math.PI ) dTheta += 2 * Math.PI;
-						while ( dPhi >  Math.PI ) dPhi -= 2 * Math.PI;
-						while ( dPhi < -Math.PI ) dPhi += 2 * Math.PI;
-						// 当且仅当 phi 与 theta 同时跳变约 ±π 时，判定为越极点折叠
-						if ( Math.abs( Math.abs( dTheta ) - Math.PI ) < 1e-2 && Math.abs( Math.abs( dPhi ) - Math.PI ) < 1e-2 ) {
-							spherical.phi = 2 * Math.PI - spherical.phi;       // 反折到连续空间 (π, 2π)
-							spherical.theta -= ( dTheta > 0 ? 2 * Math.PI : -2 * Math.PI ); // 消去 ±π 跳变
-						}
-					}
-					scope._lastPhi = spherical.phi;
-					scope._lastTheta = spherical.theta;
-					// 仅防止恰好落在极点造成万向锁，允许 phi 在 (0,2π) 内连续变化
-					const _PHI_EPS = 1e-6;
-					spherical.phi = Math.max( _PHI_EPS, Math.min( 2 * Math.PI - _PHI_EPS, spherical.phi ) );
+
+					spherical.phi = Math.max( scope.minPolarAngle, Math.min( scope.maxPolarAngle, spherical.phi ) );
+					spherical.makeSafe();
 					spherical.radius *= scale; // restrict radius to be between desired limits
 
 					spherical.radius = Math.max( scope.minDistance, Math.min( scope.maxDistance, spherical.radius ) ); // move target to panned location
@@ -1337,6 +1320,14 @@ const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerH
 const CAMERA_DIR = new THREE.Vector3(5, 5, 7).normalize(); // 固定视角方向
 const CAMERA_START = CAMERA_DIR.clone();
 
+// 自由视角（四元数 trackball）：用 viewQuat 累积相机朝向、viewDist 控制距离，
+// 绕相机自身右/上轴旋转，避免球坐标在极点处万向锁导致的「疯狂跳动」。
+let viewQuat = new THREE.Quaternion();
+let viewDist = 10;
+let viewMinDist = 5;
+let viewMaxDist = 18;
+const VIEW_TARGET = new THREE.Vector3(0, 0, 0);
+
 // 自适应：根据屏幕宽高比调整相机距离/视口，保证魔方（含余量）完整可见
 function fitCamera() {
   // 画布容器即真正的绘图区（菜单与画布同层布局、互不重叠），直接按其尺寸适配
@@ -1357,10 +1348,15 @@ function fitCamera() {
   camera.far = Math.max(500, farCorner * 2.5);
   camera.updateProjectionMatrix();
 
-  controls.minDistance = dist * 0.5;
-  controls.maxDistance = Math.min(camera.far * 0.7, dist * 3.0);
+  viewMinDist = dist * 0.5;
+  viewMaxDist = Math.min(camera.far * 0.7, dist * 3.0);
   controls.target.set(0, 0, 0);
-  controls.update();
+  // 定向到原点并要求出相机姿态，再落到自有 trackball 状态
+  camera.position.copy(CAMERA_DIR).multiplyScalar(dist);
+  camera.up.set(0, 1, 0);
+  camera.lookAt(VIEW_TARGET);
+  setViewFromCamera();
+  applyView();
 }
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -1369,14 +1365,38 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 app.appendChild(renderer.domElement);
 
 const controls = new THREE.OrbitControls(camera, renderer.domElement);
-controls.enableDamping = true;
-controls.dampingFactor = 0.12;
+// 视角改由下方自有四元数 trackball 控制（无极点万向锁），关闭 OrbitControls 的旋转/缩放/平移，
+// 仅保留其实例以便复用 targets 等；controls.enabled 的切换逻辑仍保留以兼容魔方层拖拽判定。
+controls.enableRotate = false;
+controls.enableZoom = false;
 controls.enablePan = false;
-controls.minDistance = 5;
-controls.maxDistance = 18;
-// 触摸：单指默认交 OrbitControls 转视角（命中魔方时由交互逻辑临时禁用 controls 改转层），
-// 双指由 OrbitControls 处理旋转+缩放
-controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_ROTATE };
+
+// ---------- 自由视角控制器（四元数 trackball） ----------
+const ROT_SPEED = 0.01; // 每像素旋转弧度
+const viewDrag = { active: false, mode: null, lastX: 0, lastY: 0, pinchDist: 0 };
+const touchPoints = new Map(); // pointerId -> {x,y}，用于双指捏合/质心
+
+function applyView() {
+  const off = new THREE.Vector3(0, 0, viewDist).applyQuaternion(viewQuat);
+  camera.position.copy(VIEW_TARGET).add(off);
+  camera.quaternion.copy(viewQuat); // 相机本地 -Z 指向 VIEW_TARGET，故直接套用朝向
+}
+function setViewFromCamera() {
+  viewQuat.copy(camera.quaternion);
+  viewDist = camera.position.distanceTo(VIEW_TARGET);
+}
+function rotateView(dx, dy) {
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(viewQuat);    // 相机上轴（世界系）
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(viewQuat); // 相机右轴（世界系）
+  const qYaw = new THREE.Quaternion().setFromAxisAngle(up, -dx * ROT_SPEED);
+  const qPitch = new THREE.Quaternion().setFromAxisAngle(right, -dy * ROT_SPEED);
+  viewQuat.premultiply(qYaw).premultiply(qPitch); // 在屏幕坐标系下累积旋转
+  applyView();
+}
+function zoomView(factor) {
+  viewDist = Math.max(viewMinDist, Math.min(viewMaxDist, viewDist * factor));
+  applyView();
+}
 
 scene.add(new THREE.AmbientLight(0xffffff, 0.85));
 const dir1 = new THREE.DirectionalLight(0xffffff, 0.9); dir1.position.set(6, 10, 8); scene.add(dir1);
@@ -2568,10 +2588,14 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   if (isRotating) return;
   if (e.pointerType === 'touch') {
     activeTouches.add(e.pointerId);
-    // 第二根及以上手指：双指手势，交给 OrbitControls 处理（转视角/缩放）
+    touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    // 第二根及以上手指：进入双指捏合缩放
     if (activeTouches.size > 1) {
-      controls.enabled = true;
       dragState.down = false;
+      viewDrag.active = true;
+      viewDrag.mode = 'pinch';
+      const pts = [...touchPoints.values()];
+      viewDrag.pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       return;
     }
   } else if (e.button !== 0) {
@@ -2580,9 +2604,14 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   setPointer(e);
   const hit = getIntersect();
   dbg('down hit=', !!hit, 'enabled=', controls.enabled, 'type=', e.pointerType);
-  if (!hit) { dragState.down = false; controls.enabled = true; return; } // 空白 -> 转视角
-  // 命中魔方：捕获阶段先于 OrbitControls 设 enabled=false，
-  // OrbitControls 的 onPointerDown 见 enabled===false 会直接 return，不抢事件。
+  if (!hit) {            // 空白 -> 自有 trackball 转视角
+    dragState.down = false;
+    viewDrag.active = true;
+    viewDrag.mode = 'rotate';
+    viewDrag.lastX = e.clientX; viewDrag.lastY = e.clientY;
+    return;
+  }
+  // 命中魔方：转层逻辑（OrbitControls 旋转已禁用，无需再抢事件）
   controls.enabled = false;
   dragState.down = true;
   dragState.moved = false;
@@ -2621,42 +2650,67 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 }, true);
 
 renderer.domElement.addEventListener('pointermove', (e) => {
-  if (!dragState.down) return;
-  try {
-    setPointer(e);
-    const dx = pointer.x - dragState.startNDC.x;
-    const dy = pointer.y - dragState.startNDC.y;
-    dbg('move dx=', dx.toFixed(3), 'dy=', dy.toFixed(3), 'down=', dragState.down);
+  if (e.pointerType === 'touch' && touchPoints.has(e.pointerId)) {
+    touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  }
+  if (dragState.down) {
+    // ---- 魔方层拖拽（原逻辑） ----
+    try {
+      setPointer(e);
+      const dx = pointer.x - dragState.startNDC.x;
+      const dy = pointer.y - dragState.startNDC.y;
+      dbg('move dx=', dx.toFixed(3), 'dy=', dy.toFixed(3), 'down=', dragState.down);
 
-    const faceNormal = dragState.faceNormal;
-    const plane = dragState.plane;
-    // 用指针射线与"被点中的面所在平面"求交，得到真实的 3D 拖拽向量（透视无关）
-    raycaster.setFromCamera(pointer, camera);
-    const p1 = new THREE.Vector3();
-    if (!raycaster.ray.intersectPlane(plane, p1)) { dbg('plane parallel'); return; }
-    const p = dragState.startHit.point;
-    const drag3D = p1.sub(p); // 起止点的世界空间拖拽向量
-    dragState.lastDrag3D = drag3D.clone();
-    dbg('drag3D=', drag3D.toArray().map(v=>v.toFixed(2)).join(','));
+      const faceNormal = dragState.faceNormal;
+      const plane = dragState.plane;
+      // 用指针射线与"被点中的面所在平面"求交，得到真实的 3D 拖拽向量（透视无关）
+      raycaster.setFromCamera(pointer, camera);
+      const p1 = new THREE.Vector3();
+      if (!raycaster.ray.intersectPlane(plane, p1)) { dbg('plane parallel'); return; }
+      const p = dragState.startHit.point;
+      const drag3D = p1.sub(p); // 起止点的世界空间拖拽向量
+      dragState.lastDrag3D = drag3D.clone();
+      dbg('drag3D=', drag3D.toArray().map(v=>v.toFixed(2)).join(','));
 
-    // 阈值仅用于判定“是否有意为之的拖动”，不在拖动中触发转动
-    const thr = MODE === 'mega' ? MEGA_DRAG_THRESHOLD : MODE === 'pyra' ? PYRA_DRAG_THRESHOLD : DRAG_THRESHOLD;
-    if (drag3D.length() >= thr) dragState.validDrag = true;
+      // 阈值仅用于判定“是否有意为之的拖动”，不在拖动中触发转动
+      const thr = MODE === 'mega' ? MEGA_DRAG_THRESHOLD : MODE === 'pyra' ? PYRA_DRAG_THRESHOLD : DRAG_THRESHOLD;
+      if (drag3D.length() >= thr) dragState.validDrag = true;
 
-    // 判定可视化：拖动过程中实时显示候选面/轴打分、选中转轴与转向（两种模式）
-    // 注意：viz 渲染失败不应影响转动本身，故放在 validDrag 判定之后
-    liveViz(drag3D, p, dx, dy, faceNormal);
-  } catch (err) {
-    dbg('ERR:', err && err.message ? err.message : String(err));
+      // 判定可视化：拖动过程中实时显示候选面/轴打分、选中转轴与转向（两种模式）
+      // 注意：viz 渲染失败不应影响转动本身，故放在 validDrag 判定之后
+      liveViz(drag3D, p, dx, dy, faceNormal);
+    } catch (err) {
+      dbg('ERR:', err && err.message ? err.message : String(err));
+    }
+    return;
+  }
+  // ---- 自由视角拖拽 ----
+  if (viewDrag.active) {
+    e.preventDefault();
+    if (viewDrag.mode === 'pinch' && touchPoints.size >= 2) {
+      const pts = [...touchPoints.values()];
+      const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (viewDrag.pinchDist > 0 && d > 0) zoomView(viewDrag.pinchDist / d);
+      viewDrag.pinchDist = d;
+    } else if (viewDrag.mode === 'rotate') {
+      const dx = e.clientX - viewDrag.lastX;
+      const dy = e.clientY - viewDrag.lastY;
+      viewDrag.lastX = e.clientX; viewDrag.lastY = e.clientY;
+      rotateView(dx, dy);
+    }
   }
 });
 
 function endPointer(e) {
-  if (e && e.pointerType === 'touch') activeTouches.delete(e.pointerId);
+  if (e && e.pointerType === 'touch') {
+    activeTouches.delete(e.pointerId);
+    touchPoints.delete(e.pointerId);
+    if (activeTouches.size === 1) viewDrag.active = false; // 由双指缩放回单指：结束缩放
+  }
   const wasDown = dragState.down;
   const det = dragState.lastDet;
   dragState.down = false;
-  if (activeTouches.size === 0) controls.enabled = true; // 恢复视角控制
+  if (activeTouches.size === 0) { controls.enabled = true; viewDrag.active = false; } // 恢复视角控制
   // 拖动中已实时显示判定；松开时再真正触发转动
   if (wasDown && dragState.validDrag && det && det.valid) {
     if (MODE === 'mega') startLayerRotation(det.axis, det.layerCoord, det.sign);
@@ -2672,6 +2726,13 @@ function endPointer(e) {
 }
 window.addEventListener('pointerup', endPointer);
 window.addEventListener('pointercancel', endPointer);
+
+// 滚轮缩放（自有 trackball）
+renderer.domElement.style.touchAction = 'none';
+renderer.domElement.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  zoomView(1 + e.deltaY * 0.0012);
+}, { passive: false });
 
 // ---------- 计时 / 步数 / 操作记录 ----------
 const timeEl = document.getElementById('time');
@@ -2945,7 +3006,7 @@ function animate() {
     }
     if (done) finishRotation();
   }
-  controls.update();
+  applyView(); // 维持自由视角姿态（取代 OrbitControls.update，避免极点万向锁）
   renderer.render(scene, camera);
 }
 
@@ -3333,7 +3394,8 @@ window.addEventListener('resize', () => {
         }),
         cam: {
           p: [R(camera.position.x), R(camera.position.y), R(camera.position.z)],
-          t: [R(controls.target.x), R(controls.target.y), R(controls.target.z)]
+          t: [R(controls.target.x), R(controls.target.y), R(controls.target.z)],
+          q: [R(camera.quaternion.x), R(camera.quaternion.y), R(camera.quaternion.z), R(camera.quaternion.w)]
         }
       };
       // 紧凑存档：只存「操作历史 + 元信息」，不存逐块浮点坐标。
@@ -3406,7 +3468,11 @@ window.addEventListener('resize', () => {
       if (scene && scene.background && scene.background.set && st.bg) scene.background.set(st.bg);
       if (st.cam) {
         camera.position.fromArray(st.cam.p);
-        if (controls && controls.target) { controls.target.fromArray(st.cam.t); if (controls.update) controls.update(); }
+        if (controls && controls.target) controls.target.fromArray(st.cam.t);
+        if (st.cam.q) camera.quaternion.fromArray(st.cam.q); // 新存档：直接恢复姿态
+        else camera.lookAt(VIEW_TARGET);                      // 旧存档：由位置回推朝向
+        setViewFromCamera();
+        applyView();
       }
       updateRecordBar();
       checkSolved();
