@@ -86,7 +86,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 · 工程说明</h1>
-  <span class="ver">app-version 1.2.5</span>
+  <span class="ver">app-version 1.2.12</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、三种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -107,7 +107,7 @@
     <li><strong>渲染</strong>：three.js（<code>THREE.PerspectiveCamera</code> + <code>WebGLRenderer</code>）。视角控制为<strong>自研四元数 trackball</strong>（<code>viewQuat</code> 累积朝向、<code>viewDist</code> 控制距离），绕相机自身轴旋转，回避球坐标在极点的万向锁；内联 <code>OrbitControls</code> 现已停用旋转/缩放/平移，仅保留实例占位。</li>
     <li><strong>无依赖/无构建</strong>：three.js 以 UMD 形式内联在 <code>&lt;script&gt;</code> 中，业务代码为普通 ES5/ES6 脚本块。</li>
     <li><strong>运行</strong>：浏览器直接打开 <code>index.html</code> 即可；或本地服务器 <code>python3 -m http.server 8123</code> 后访问 <code>http://localhost:8123/index.html</code>。</li>
-    <li><strong>存储</strong>：<code>localStorage</code>（key <code>rubik_state_v1</code>）；在 App Inventor WebView 中自动回退到 <code>WebViewString</code> 桥接。</li>
+    <li><strong>存储</strong>：<code>localStorage</code>（单 key <code>rubik_state_v1</code>，内部为按模式分槽的 v2 容器）；在 App Inventor WebView 中自动回退到 <code>WebViewString</code> 桥接。</li>
     <li><strong>兼容</strong>：iOS 全版本与桌面浏览器；<code>viewport-fit=cover</code> + <code>env(safe-area-inset-*)</code> 适配刘海/Home 条。</li>
   </ul>
 
@@ -240,7 +240,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h3 id="inter-flow">8.1 事件流</h3>
   <ol>
     <li><code>pointerdown</code>（<strong>捕获阶段</strong>）：射线拾取魔方。命中 → 进入「转层」分支（记录命中面法线 <code>faceNormal</code> 与「被点中面所在平面」<code>dragState.plane</code>）；空白处按下则进入「自由视角」分支（<code>viewDrag.mode='rotate'</code>，由自有 trackball 接管，与转层互不干扰）。<code>OrbitControls</code> 旋转已停用，故两分支不存在事件抢占。</li>
-    <li><code>pointermove</code>：用指针射线与 <code>dragState.plane</code> 求交，得到透视无关的 3D 拖拽向量 <code>drag3D</code>。超阈值 <code>thr</code> 才置 <code>validDrag=true</code>（阈值仅判「是否有意拖动」，<strong>不在移动中触发转动</strong>）。每帧调用 <code>megaDetermine/pyraDetermine</code>（或立方体判定）实时算 <code>det</code>。若当前在「自由视角」分支，则按位移调用 <code>rotateView(dx,dy)</code>；双指手势进入 <code>viewDrag.mode='pinch'</code>，按两指间距变化调用 <code>zoomView</code>。</li>
+    <li><code>pointermove</code>：用指针射线与 <code>dragState.plane</code> 求交，得到透视无关的 3D 拖拽向量 <code>drag3D</code>。超阈值 <code>thr</code> 才置 <code>validDrag=true</code>（阈值仅判「是否有意拖动」，<strong>不在移动中触发转动</strong>）。每帧调用 <code>megaDetermine/pyraDetermine</code>（或立方体判定）实时算 <code>det</code>。若当前在「自由视角」分支，则按位移调用 <code>rotateView(dx,dy)</code>；双指手势进入 <code>viewDrag.mode='pinch'</code>：两指间距变化调 <code>zoomView</code> 缩放，双指质心位移调 <code>rotateView</code> 旋转视角（见 8.1.1）。</li>
     <li><code>pointerup/cancel</code> → <code>endPointer</code>：仅当 <code>validDrag &amp;&amp; det.valid</code> 时触发 <code>startLayerRotation</code>，并记录操作日志 <code>logOperation</code>；并清理触点，单指离场结束视角拖拽。</li>
   </ol>
   <h3 id="inter-view">8.1.1 自由视角（trackball）</h3>
@@ -248,6 +248,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
     <li>状态：<code>viewQuat</code>（相机朝向四元数）、<code>viewDist</code>（到原点的距离）、<code>VIEW_TARGET</code>（原点）。</li>
     <li><code>rotateView(dx,dy)</code>：取相机局部「上轴」「右轴」（<code>viewQuat</code> 作用于 (0,1,0)/(1,0,0)），分别绕两轴累加 <code>-dx*ROT_SPEED</code> / <code>-dy*ROT_SPEED</code>，<code>viewQuat.premultiply(...)</code> 后在屏幕坐标系累积；因始终绕相机自身轴旋转，越过上/下极点也平滑、无万向锁。</li>
     <li><code>zoomView(f)</code>：<code>viewDist *= f</code> 并夹在 <code>[viewMinDist, viewMaxDist]</code>（由 <code>fitCamera</code> 按阶数设定）。</li>
+  <li><strong>双指（pinch）</strong>手势：两指间距变化 → <code>zoomView</code> 缩放；双指<strong>质心位移</strong> → <code>rotateView</code> 旋转视角，二者叠加实现「一边缩放一边转」。单指空白处拖动亦走 <code>rotateView</code>。</li>
     <li><code>applyView()</code>：<code>position = VIEW_TARGET + viewQuat·(0,0,viewDist)</code>、<code>quaternion = viewQuat</code>；主循环每帧调用以维稳。存档存 <code>cam.q</code>（姿态四元数），恢复时 <code>setViewFromCamera()</code> 重建。</li>
   </ul>
   <div class="note">面判定：五魔方/金字塔用被点中贴纸的 <code>localNormal</code> 经 <code>quaternion</code> 变换得世界法线，再 <code>nearestMegaFace/nearestPyraFace</code> 找最近面；立方体直接用命中点符号轴 (<code>sign(x/y/z)</code>)。</div>
@@ -293,29 +294,36 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="persist">11. 持久化</h2>
   <p>末尾独立 IIFE 实现自动存档/恢复，key <code>rubik_state_v1</code>，业务代码无感知。</p>
 
-  <h3 id="persist-format">11.1 存档格式（紧凑）</h3>
-  <pre><code>{ v:1, mode, order,
-  bg, moveCount,
-  elapsed: timer.elapsed + (timer.running ? performance.now()-timer.start : 0),
-  history: [ { a:[x,y,z], layer, sign, label, t }, ... ],
-  cam: { p:[x,y,z], t:[x,y,z] } }</code></pre>
-  <div class="note">紧凑存档<strong>只存操作历史 + 元信息</strong>，不写逐块浮点坐标（体积更小、无漂移）。旧存档若含 <code>cubies</code> 且历史缺失，则在恢复时回退到逐块坐标恢复（兼容过渡）。</div>
+  <h3 id="persist-format">11.1 存档格式（v2 多槽容器 · 紧凑）</h3>
+  <pre><code>{ v:2, bg, mode,            // 容器：bg=全局背景偏好；mode=最后活跃模式
+  modes: {
+    cube: modeState,        // 立方体进度（独立槽）
+    mega: modeState,        // 五魔方进度（独立槽）
+    pyra: modeState         // 金字塔进度（独立槽）
+  } }
 
-  <h3 id="persist-restore">11.2 恢复重放 applyRestore</h3>
+// 单个模式槽 modeState（buildModeState 产出）：
+{ order, moveCount,
+  elapsed: timer.elapsed + (timer.running ? performance.now()-timer.start : 0),
+  history: [ { a:[x,y,z], layer, sign, label, t, sc }, ... ],  // sc=1 表示打乱步
+  cam: { p:[x,y,z], t:[x,y,z], q:[x,y,z,w] } }                // q=相机姿态四元数</code></pre>
+  <div class="note">紧凑存档<strong>只存操作历史 + 元信息 + 视角</strong>，不写逐块浮点坐标（体积更小、无漂移）。切换模式只覆盖对应槽，其它模式与全局 <code>bg</code> 保留；旧 v1 单槽格式读取时由 <code>migrateContainer</code> 自动升级为 v2 多槽容器（旧状态并入其 <code>mode</code> 对应槽并立即落盘）。</div>
+
+  <h3 id="persist-restore">11.2 恢复重放 applyRestore / applyModeState</h3>
   <ol>
-    <li>按 <code>st.mode</code> 调 <code>setMode</code>（内部重建并重置记录）；按 <code>st.order</code> 调 <code>setOrder</code>（同步输入框与 UI）。</li>
-    <li><code>fitCamera()</code> 适配屏幕。</li>
-    <li>按 <code>history</code> 顺序用 <code>waitRotate(axis, layer, sign)</code> <strong>重放</strong>重建状态（与正式转动数学完全一致）。</li>
-    <li>重放不写 history，手动把 history/moveCount/timer/cam/bg 补回；恢复计时不自动 running（保持暂停）。</li>
-    <li>回退路径：无 history 时按旧存档逐块坐标（<code>p/q/co/ce/sl</code>）恢复，并要求块数匹配。</li>
+    <li>读容器；旧 v1 单槽格式 → <code>migrateContainer</code> 升级为 v2 多槽（旧状态并入其 <code>mode</code> 对应槽，并立即落盘迁移结果）。</li>
+    <li>恢复全局背景 <code>bg</code>。</li>
+    <li>先把<strong>当前模式</strong>（默认 cube）的槽 <code>applyModeState</code> 进内存——这样后续切到 <code>tm</code> 时 <code>setMode</code> 包装的即时 <code>saveState()</code> 写回的是真实进度，而非默认复原态，避免覆盖其它模式已存进度。</li>
+    <li>若最后活跃模式 <code>tm ≠ MODE</code>，调 <code>window.setMode(tm)</code> 切过去并载入其槽（<code>setMode</code> 包装会先保存当前模式、再载入目标模式槽）；否则载入当前模式槽。</li>
+    <li><code>applyModeState</code> 内部：按 <code>order</code> 调 <code>setOrder</code>；优先按 <code>history</code> 用 <code>waitRotate(axis, layer, sign)</code> <strong>重放</strong>重建（与正式转动数学完全一致）；无 history 时回退逐块坐标（<code>p/q/co/ce/sl</code>，需块数匹配）；补回 history/moveCount/timer/cam/bg；cam.q 直接重建姿态（旧存档无 q 则回退由位置 <code>lookAt</code>），再 <code>fitCamera(true)</code> <strong>保持当前视角朝向</strong>做屏幕适应；恢复计时不自动 running（保持暂停）。</li>
   </ol>
 
   <h3 id="persist-backend">11.3 后端抽象</h3>
   <ul>
     <li><code>getBackend()</code>：检测到 <code>window.AppInventor.setWebViewString</code> 用 <code>appinventor</code>，否则 <code>localStorage</code>。</li>
-    <li><code>rawGet/rawSet/rawRemove</code>：业务不感知后端。保存 → <code>setWebViewString</code> 触发 App 端落地；读取 → <code>getWebViewString()</code>。</li>
-    <li><strong>保存时机</strong>：包装 <code>finishRotation/setOrder/setMode</code>，每次变更后 <code>saveSoon()</code> 防抖 200ms；背景变化、<code>pagehide/visibilitychange/beforeunload</code> 立即 <code>saveState</code>。<code>isRotating</code> 中跳过保存避免半步状态。</li>
-    <li><strong>启动恢复</strong>：<code>startupRestore()</code> 先即时恢复；App Inventor 下再轮询 <code>getWebViewString()</code> 最多 ~3.6s，等待 App 在 <code>Screen.Initialize</code> 写入。</li>
+    <li><code>rawGet/rawSet/rawRemove</code>：业务不感知后端（单 key <code>rubik_state_v1</code>）。保存 → <code>setWebViewString</code> 触发 App 端落地；读取 → <code>getWebViewString()</code>。</li>
+    <li><strong>保存时机</strong>：包装 <code>finishRotation/setOrder/setMode</code>，每次变更后 <code>saveSoon()</code> 防抖 200ms；背景变化、<code>pagehide/visibilitychange/beforeunload</code> 立即 <code>saveState</code>。<code>isRotating</code> 中跳过保存避免半步状态。<code>setMode</code> 包装先保存当前模式再切目标模式并载入其槽——<strong>清除存档只置空当前模式槽 <code>c.modes[MODE]=null</code></strong>，其它模式与全局 <code>bg</code> 保留（v1.2.11）。</li>
+    <li><strong>启动恢复</strong>：<code>startupRestore()</code> 先即时恢复；App Inventor 下再轮询 <code>getWebViewString()</code> 最多 ~3.6s 等 App 在 <code>Screen.Initialize</code> 写入。<span class="tag v">v1.2.9 修复</span> 轮询中一旦 <code>peekValidSave()</code> 检测到有效存档（含「无操作记录但 App 已写入复原态」）即<strong>提前终止</strong>，避免从还原态退出、无操作记录重载时傻等满 3.6s 卡住无法操作。</li>
   </ul>
 
   <!-- ============ 12 ============ -->
@@ -356,6 +364,11 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">15. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>1.2.12</code></td><td>移除界面「操作记录栏」，根治高步数 O(N²) 性能问题（万步注入 38.8s→38ms）；<code>updateRecordBar</code> 置空实现，撤销/打乱/复原/恢复调用链不变。</td></tr>
+    <tr><td><code>1.2.11</code></td><td>持久化改为按魔方类型分槽（v2 容器：cube/mega/pyra 各自独立进度）；切换模式互不影响、清除存档只影响当前类型；旧 v1 单槽格式读取时自动迁移为 v2。</td></tr>
+    <tr><td><code>1.2.10</code></td><td>四元数累积归一化（防连续拖拽旋转微小误差累积导致漂移/变形/飞出）；载入恢复时保持已恢复姿态做一次屏幕适应 <code>fitCamera(true)</code>，修复部分平台初始画布不居中。</td></tr>
+    <tr><td><code>1.2.9</code></td><td>修复 App（WebView）下从还原态退出、无操作记录重载时傻等满 ~3.6s 卡住无法操作：轮询检测到有效存档即提前终止。</td></tr>
+    <tr><td><code>1.2.8</code></td><td>双指手势支持旋转视角：捏合缩放叠加双指质心位移旋转（<code>pinch</code> 模式二者并存）；单指空白拖动仍走自有 trackball。</td></tr>
     <tr><td><code>1.2.7</code></td><td>视角控制重写为四元数 trackball：弃用 <code>OrbitControls</code> 旋转，<code>viewQuat</code> 累积朝向、绕相机自身轴旋转，根治越过极点万向锁跳动；存档新增相机姿态四元数 <code>cam.q</code>。</td></tr>
     <tr><td><code>1.2.6</code></td><td>视角旋转尝试放开极角（已被 v1.2.7 的 trackball 取代）。</td></tr>
     <tr><td><code>1.2.5</code></td><td>修复连续两次打乱后恢复异常：打乱前先重置到复原态，使打乱以复原态为基准。</td></tr>
