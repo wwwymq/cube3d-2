@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.11" name="app-version">
+<meta content="1.2.12" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -127,16 +127,6 @@
     border: 1px solid rgba(255,255,255,.08); min-width: 64px; text-align: center;
   }
   .topbar .chip b { color: #8af; font-variant-numeric: tabular-nums; }
-  .record-bar {
-    position: relative; order: 3; width: 100%; max-width: 720px; height: 44px;
-    margin: 0 auto; box-sizing: border-box;
-    padding: 6px 12px; border-radius: 8px; resize: none;
-    background: rgba(30,32,58,.9); border: 1px solid rgba(255,255,255,.08);
-    color: #cde; font-size: 13px; font-family: inherit; line-height: 1.4;
-    overflow: auto; outline: none; cursor: default;
-  }
-  .record-bar::-webkit-scrollbar { width: 6px; height: 6px; }
-  .record-bar::-webkit-scrollbar-thumb { background: rgba(255,255,255,.2); border-radius: 3px; }
   #vizPanel {
     display: none; position: fixed; left: 10px; bottom: calc(64px + env(safe-area-inset-bottom, 0px)); z-index: 20;
     max-width: 320px; padding: 8px 10px; border-radius: 8px;
@@ -217,8 +207,6 @@
     <div class="chip" id="vizChip" style="display:none; color:#5fdfff; border-color:rgba(120,200,255,.4)">VIZ</div>
   </div>
 </div>
-
-<textarea class="record-bar" id="recordBar" readonly title="操作记录序列">暂无操作</textarea>
 
 <div id="opLog" class="op-log">
   <div class="op-log-head"><span>操作日志（拖动 + 判定）</span><span class="op-log-btns"><button id="toggleLog" class="mini-btn" title="收缩/展开">▾</button><button id="copyLog" class="mini-btn">复制</button></span></div>
@@ -2753,7 +2741,6 @@ renderer.domElement.addEventListener('wheel', (e) => {
 // ---------- 计时 / 步数 / 操作记录 ----------
 const timeEl = document.getElementById('time');
 const movesEl = document.getElementById('moves');
-const recordBar = document.getElementById('recordBar');
 
 let moveCount = 0;
 const history = []; // 每步 {label, t}
@@ -2821,19 +2808,11 @@ function resetRun() {
   timer.elapsed = 0;
   timeEl.textContent = '00:00';
 }
-function updateRecordBar() {
-  if (!history.length) {
-    recordBar.value = '暂无操作';
-    return;
-  }
-  // 显示所有步骤，空格分隔，框内滚动查看
-  recordBar.value = history.filter(h => !h.scramble).map(h => h.label).join(' ');
-  // 自动滚动到末尾
-  recordBar.scrollTop = recordBar.scrollHeight;
-  if (recordBar.scrollHeight <= recordBar.clientHeight) {
-    recordBar.scrollLeft = recordBar.scrollWidth;
-  }
-}
+// 操作记录栏已从界面移除：原先每一步都把整条历史重新拼成字符串写进 textarea，
+// 单步成本随步数线性增长（累计 O(N²)，实测万步时单步约 9ms、注入万步耗时 38.8s）。
+// 完整历史仍保存在 history 中，供撤销 / 重放 / 存档使用，只是不再展示。
+// 保留此空实现以兼容撤销、打乱、复原、恢复等多处既有调用。
+function updateRecordBar() { /* 已移除界面显示，无需做任何事 */ }
 
 function addHistory(axis, layer, sign) {
   moveCount++;
