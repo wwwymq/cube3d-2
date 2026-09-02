@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.10" name="app-version">
+<meta content="1.2.11" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -3383,109 +3383,138 @@ window.addEventListener('resize', () => {
     if (!s) return null;
     try { return JSON.parse(s); } catch (e) { return null; }
   }
-  function clearSave() { rawRemove(); }
+  function clearSave() {
+    // 仅清除「当前模式」的进度；其他模式与全局背景偏好保留
+    var c = safeGet();
+    if (!c || c.v !== 2) { rawRemove(); return; } // 旧单槽格式：整体清除（兼容）
+    if (!c.modes) c.modes = {};
+    c.modes[MODE] = null;
+    try { rawSet(JSON.stringify(c)); } catch (e) {}
+  }
   function hasGlobals() {
     return typeof cubies !== 'undefined' && cubies && cubies.length &&
            typeof ORDER !== 'undefined' && typeof camera !== 'undefined' &&
            typeof controls !== 'undefined' && typeof scene !== 'undefined';
   }
+  // 构建「当前模式」的状态对象（紧凑：操作历史 + 元信息 + 视角，不存逐块坐标）
+  function buildModeState() {
+    var bgEl = document.getElementById('bgColor');
+    return {
+      order: MODE === 'mega' ? MEGA_ORDER : MODE === 'pyra' ? PYRA_ORDER : ORDER,
+      moveCount: (typeof moveCount !== 'undefined') ? moveCount : 0,
+      // 计时：必须把「正在计时进行中的这段」(now - start) 一并折入 elapsed 再存，
+      // 否则正常运行时 timer.elapsed 一直为 0（只有 stopRun 才累加），刷新后计时归零。
+      elapsed: (timer && typeof timer.elapsed === 'number')
+        ? timer.elapsed + (timer.running ? performance.now() - timer.start : 0) : 0,
+      history: (history || []).map(function (h) {
+        return { a: [R(h.axis.x), R(h.axis.y), R(h.axis.z)], layer: h.layer, sign: h.sign, label: h.label, t: h.t, sc: h.scramble ? 1 : 0 };
+      }),
+      cam: {
+        p: [R(camera.position.x), R(camera.position.y), R(camera.position.z)],
+        t: [R(controls.target.x), R(controls.target.y), R(controls.target.z)],
+        q: [R(camera.quaternion.x), R(camera.quaternion.y), R(camera.quaternion.z), R(camera.quaternion.w)]
+      }
+    };
+  }
+  // 从旧 v1 单槽存档提取某一模式的状态对象
+  function extractOld(c) {
+    return {
+      order: c.order,
+      moveCount: c.moveCount || 0,
+      elapsed: c.elapsed || 0,
+      history: c.history || [],
+      cam: c.cam || null
+    };
+  }
+  // 旧 v1 单槽格式 → 新 v2 多槽容器（按旧存档的 mode 并入对应槽）
+  function migrateContainer(c) {
+    var nc = {
+      v: 2,
+      bg: (c && typeof c.bg === 'string' && c.bg) ? c.bg : '#1a1a2e',
+      mode: (c && c.mode) ? c.mode : 'cube',
+      modes: {}
+    };
+    if (c && nc.mode) nc.modes[nc.mode] = extractOld(c);
+    return nc;
+  }
+  function setBg(bg) {
+    try {
+      var bgEl = document.getElementById('bgColor');
+      if (bgEl) bgEl.value = bg;
+      if (scene && scene.background && scene.background.set) scene.background.set(bg);
+    } catch (e) {}
+  }
   function saveState() {
     try {
       if (!hasGlobals()) return;
       if (isRotating) return; // 动画进行中不保存，避免半步状态
-      var bgEl = document.getElementById('bgColor');
-      var st = {
-        v: 1,
-        mode: MODE,
-        // 存当前模式自己的阶数（五魔方用 MEGA_ORDER，否则刷新后会恢复成立方体阶数）
-        order: MODE === 'mega' ? MEGA_ORDER : MODE === 'pyra' ? PYRA_ORDER : ORDER,
-        bg: (bgEl && bgEl.value) ? bgEl.value : '#1a1a2e',
-        moveCount: (typeof moveCount !== 'undefined') ? moveCount : 0,
-        // 计时：必须把「正在计时进行中的这段」(now - start) 一并折入 elapsed 再存，
-        // 否则正常运行时 timer.elapsed 一直为 0（只有 stopRun 才累加），刷新后计时归零。
-        elapsed: (timer && typeof timer.elapsed === 'number')
-          ? timer.elapsed + (timer.running ? performance.now() - timer.start : 0) : 0,
-        history: (history || []).map(function (h) {
-          return { a: [R(h.axis.x), R(h.axis.y), R(h.axis.z)], layer: h.layer, sign: h.sign, label: h.label, t: h.t, sc: h.scramble ? 1 : 0 };
-        }),
-        cam: {
-          p: [R(camera.position.x), R(camera.position.y), R(camera.position.z)],
-          t: [R(controls.target.x), R(controls.target.y), R(controls.target.z)],
-          q: [R(camera.quaternion.x), R(camera.quaternion.y), R(camera.quaternion.z), R(camera.quaternion.w)]
-        }
-      };
-      // 紧凑存档：只存「操作历史 + 元信息」，不存逐块浮点坐标。
-      // 恢复时按 history 重放（见 applyRestore）重建状态，避免坐标漂移且体积更小；
-      // 旧存档若仍含 cubies 且历史缺失，会在恢复时回退到逐块坐标恢复。
-      rawSet(JSON.stringify(st));
+      var bg = (function () { var b = document.getElementById('bgColor'); return (b && b.value) ? b.value : '#1a1a2e'; })();
+      // 读现有容器，兼容旧 v1 单槽格式（迁移为 v2 多槽，旧状态并入对应模式）
+      var c = safeGet();
+      if (!c || c.v !== 2) c = migrateContainer(c);
+      c.v = 2;
+      if (typeof c.modes !== 'object' || !c.modes) c.modes = {};
+      c.modes[MODE] = buildModeState(); // 只覆盖当前模式，其它模式与全局 bg 保留
+      c.mode = MODE;                    // 记录最后活跃模式
+      c.bg = bg;                        // 全局背景偏好（跨模式共享）
+      // 紧凑存档：只存「操作历史 + 元信息 + 视角」，不存逐块浮点坐标
+      rawSet(JSON.stringify(c));
     } catch (e) { /* 隐私模式 / 配额超限时静默忽略 */ }
   }
   var _t = null;
   function saveSoon() { if (_t) clearTimeout(_t); _t = setTimeout(saveState, 200); }
 
-  function applyRestore(st) {
-    if (!st || st.v !== 1) return false;
+  // 恢复「单个模式」的状态（调用方需保证 MODE 已是目标模式）
+  function applyModeState(ms) {
+    if (!ms) return false;
     try {
-      var order = st.order;
-      if (!Number.isFinite(order) || order < 2 || order > 20) return false;
       if (!hasGlobals()) return false;
-
-      // 模式不同先切换（内部会重建对应谜题并重置记录）
-      if (st.mode && st.mode !== MODE && typeof window.setMode === 'function') {
-        window.setMode(st.mode);
-      }
+      var order = ms.order;
+      if (!Number.isFinite(order) || order < 2 || order > 20) return false;
       // 关键：调 setOrder 而非 buildCube，否则 orderVal 输入框与 UI 文字仍显示旧值
-      // 比对/设置都要按当前模式取阶数（模式切换已在上面完成）
       if (order !== (MODE === 'mega' ? MEGA_ORDER : MODE === 'pyra' ? PYRA_ORDER : ORDER) && typeof window.setOrder === 'function') {
         window.setOrder(order);
       }
-      if (!hasGlobals()) return false;
-
-      // 重建状态：优先「重放操作历史」重建（紧凑存档、无浮点漂移、与转动逻辑完全一致）。
-      // setMode/setOrder 已把谜题建为「已复原」的初始态，这里按 history 顺序重放即可。
+      // 重建状态：优先「重放操作历史」重建（紧凑存档、无浮点漂移、与转动逻辑完全一致）
       var replayed = false;
-      if (st.history && st.history.length) {
+      if (ms.history && ms.history.length) {
         try {
-          for (var r = 0; r < st.history.length; r++) {
-            var hr = st.history[r];
+          for (var r = 0; r < ms.history.length; r++) {
+            var hr = ms.history[r];
             waitRotate(new THREE.Vector3(hr.a[0], hr.a[1], hr.a[2]), hr.layer, hr.sign);
           }
           replayed = true;
         } catch (eRe) { replayed = false; }
       }
-      // 回退：历史缺失/损坏时，用旧存档的逐块坐标恢复（需 cubies 数量匹配）
-      if (!replayed) {
-        if (!st.cubies || st.cubies.length !== cubies.length) return false;
+      // 回退：极旧存档逐块坐标（新格式一般不带 cubies，需 cubies 数量匹配）
+      if (!replayed && ms.cubies) {
+        if (ms.cubies.length !== cubies.length) return false;
         for (var i = 0; i < cubies.length; i++) {
-          var s = st.cubies[i], c = cubies[i];
+          var s = ms.cubies[i], c = cubies[i];
           c.position.fromArray(s.p);
           c.quaternion.fromArray(s.q);
           c.userData.coords.set(s.co[0], s.co[1], s.co[2]);
-          // 五魔方：center 决定每轴 slab（层），必须随位置一起恢复，否则后续转动按初始 slab 选错层
           if (s.ce && c.userData.center) c.userData.center.fromArray(s.ce);
           if (s.sl && c.userData.slabs) c.userData.slabs = s.sl.slice();
         }
       }
-      // 重建历史（setMode/setOrder 已清空 history.length=0）；重放不会写 history，需手动补回
+      // 重建历史（setOrder 已清空 history.length=0）；重放不会写 history，需手动补回
       history.length = 0;
-      for (var k = 0; k < (st.history ? st.history.length : 0); k++) {
-        var h = st.history[k];
+      for (var k = 0; k < (ms.history ? ms.history.length : 0); k++) {
+        var h = ms.history[k];
         history.push({ axis: new THREE.Vector3(h.a[0], h.a[1], h.a[2]), layer: h.layer, sign: h.sign, label: h.label, t: h.t, scramble: h.sc ? true : false });
       }
-      moveCount = st.moveCount || 0;
+      moveCount = ms.moveCount || 0;
       movesEl.textContent = String(moveCount);
-      timer.elapsed = st.elapsed || 0;
+      timer.elapsed = ms.elapsed || 0;
       timer.running = false;
       if (timer.id) { clearInterval(timer.id); timer.id = null; }
       timeEl.textContent = (typeof fmtTime === 'function') ? fmtTime(timer.elapsed) : '00:00';
-      var bg = document.getElementById('bgColor');
-      if (bg && st.bg) bg.value = st.bg;
-      if (scene && scene.background && scene.background.set && st.bg) scene.background.set(st.bg);
       // 载入后按当前画布真实尺寸重新适配，同时保持已恢复的视角朝向（修复部分平台初始画布不居中）
-      if (st.cam && st.cam.q) {
-        camera.quaternion.fromArray(st.cam.q); // 新存档：直接恢复姿态（保持姿态）
+      if (ms.cam && ms.cam.q) {
+        camera.quaternion.fromArray(ms.cam.q); // 新存档：直接恢复姿态（保持姿态）
         setViewFromCamera();                   // 仅取朝向，观察距离由下面 fit 重算
-      } else if (st.cam) {
+      } else if (ms.cam) {
         camera.lookAt(VIEW_TARGET);            // 旧存档：由位置回推朝向
         setViewFromCamera();
       }
@@ -3494,6 +3523,31 @@ window.addEventListener('resize', () => {
       checkSolved();
       // 重新落盘一次（避免嵌套 saveSoon 在恢复中途被 setOrder 包装触发时写到半成品）
       saveSoon();
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function applyRestore(container) {
+    if (!container) return false;
+    try {
+      // 旧 v1 单槽格式 → 迁移为 v2 多槽容器，并立即持久化迁移结果
+      if (container.v !== 2) {
+        container = migrateContainer(container);
+        try { rawSet(JSON.stringify(container)); } catch (e) {}
+      }
+      if (container.bg) setBg(container.bg); // 全局背景偏好
+      var tm = container.mode || MODE;        // 最后活跃模式
+      // 先把「当前模式」(=MODE，默认 cube) 的存档恢复进内存：
+      // 这样切到 tm 时，setMode 包装里的即时 saveState() 写回的是真实进度而非默认复原态，
+      // 避免覆盖其它模式（如 cube）的已存进度。
+      var curMs = container.modes && container.modes[MODE];
+      if (curMs) applyModeState(curMs);
+      if (tm !== MODE && typeof window.setMode === 'function') {
+        window.setMode(tm); // 切模式并加载 tm 存档（setMode 包装会先保存已恢复的当前模式）
+      } else if (tm === MODE) {
+        var ms = container.modes && container.modes[tm];
+        if (ms && !curMs) applyModeState(ms);
+      }
       return true;
     } catch (e) { return false; }
   }
@@ -3522,10 +3576,25 @@ window.addEventListener('resize', () => {
     var _so = window.setOrder;
     window.setOrder = function (n) { var r = _so.apply(this, arguments); saveSoon(); return r; };
   }
-  // 模式切换后保存
+  // 模式切换：先保存当前模式进度，再切到目标模式并载入其已存档状态（无则保持复原态）
   if (typeof window.setMode === 'function') {
     var _sm = window.setMode;
-    window.setMode = function (m) { var r = _sm.apply(this, arguments); saveSoon(); return r; };
+    window.setMode = function (m) {
+      saveState(); // 保存当前模式进度（此时内存仍是当前模式）
+      var r = _sm.apply(this, arguments);
+      // 载入目标模式已存档的状态（若有），否则保持重建后的复原态
+      try {
+        var c = safeGet();
+        if (c && c.v === 2 && c.modes && c.modes[m]) applyModeState(c.modes[m]);
+      } catch (e) {}
+      // 记录最后活跃模式并落盘
+      try {
+        var c2 = safeGet();
+        if (c2 && c2.v === 2) { c2.mode = m; rawSet(JSON.stringify(c2)); }
+      } catch (e) {}
+      saveSoon();
+      return r;
+    };
   }
   // 重置按钮：回到已复原的干净状态后保存
   var resetBtn = document.getElementById('reset');
@@ -3602,7 +3671,10 @@ window.addEventListener('resize', () => {
   // 仅判断「是否存在一份有效的存档」（不关心能否重放），用于 App 轮询时提前终止
   function peekValidSave() {
     var st = safeGet();
-    return !!(st && st.v === 1 && Number.isFinite(st.order) && st.order >= 2 && st.order <= 20);
+    if (!st) return false;
+    if (st.v === 2) return !!(st.modes); // 有效 v2 多槽容器
+    if (st.v === 1) return !!(Number.isFinite(st.order) && st.order >= 2 && st.order <= 20);
+    return false;
   }
   function startupRestore() {
     if (restoreState()) { toast('已恢复上次进度'); return; }

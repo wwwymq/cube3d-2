@@ -30,6 +30,8 @@ python3 -m http.server 8123
 
 ## 版本
 
+- v1.2.11
+  - 存档改为「按魔方类型分槽」：每种魔方（立方体 / 五魔方 / 金字塔）拥有独立的进度状态，切换魔方互不影响，清除存档只影响当前类型。存档容器由 v1 单槽升级为 v2 多槽：`{ v:2, bg(全局共享背景), mode(最后活跃模式), modes:{ cube:{...}, mega:{...}, pyra:{...} } }`，每个模式槽存各自的 `order / history / 步数 / 计时 / 视角`。配套：`saveState` 只覆盖 `modes[MODE]`（其它模式与全局 `bg` 保留）；`setMode` 包装改为「先存当前模式 → 切到目标模式 → 载入其存档（无则复原态）」；`clearSave` 只把 `modes[MODE]` 置空；`peekValidSave` 适配 v2。载入恢复时先恢复「当前模式」槽到内存，避免切模式时把默认复原态写回、覆盖其它模式存档。旧 v1 单槽存档首次保存时自动迁移。`applyRestore` 拆分为 `applyModeState(ms)`（恢复单模式状态）与 `applyRestore(container)`（容器级）。
 - v1.2.10
   - 重要经验（两条）：
     1. **四元数 trackball 累积必须每次归一化**：连续拖拽旋转时 `viewQuat` 用 `premultiply` 不断累积，浮点误差会使其逐渐失范（不再是单位四元数）。非单位四元数在 `applyView` 中会让相机偏移向量被悄悄缩放（距离漂移）、并令 `camera.matrixWorld` 带缩放→整个场景被渲染缩放、变形、偏离原点、飞出屏幕。修复：在 `rotateView` 与 `setViewFromCamera` 累积后都 `normalize()`。
