@@ -204,6 +204,7 @@
   <div class="stats">
     <div class="chip">时间 <b id="time">00:00</b></div>
     <div class="chip">步数 <b id="moves">0</b></div>
+    <button class="btn ghost" id="undo" title="撤销上一步（已与打乱/复原分开，避免玩到一半误触）">撤销</button>
     <div class="chip" id="vizChip" style="display:none; color:#5fdfff; border-color:rgba(120,200,255,.4)">VIZ</div>
   </div>
 </div>
@@ -215,7 +216,6 @@
 
 <div class="panel">
   <button class="btn" id="scramble">打乱</button>
-  <button class="btn ghost" id="undo">撤销</button>
   <button class="btn ghost" id="reset">复原</button><button class="btn ghost" id="clearSave" title="清除已保存的进度，下次打开回到初始">清除存档</button>
   <button class="btn ghost" id="view" title="重置视角并适配屏幕">重置视角</button>
   <label class="btn ghost bg-pick" title="背景颜色">背景
@@ -1572,7 +1572,13 @@ function buildCube(order) {
           );
           sticker.position.set(...s.pos);
           sticker.rotation.set(...s.rot);
-        sticker.userData.isSticker = true;
+          sticker.userData.isSticker = true;
+          sticker.userData.color = s.color;
+          sticker.userData.localNormal = new THREE.Vector3(
+            s.key === 'px' ? 1 : s.key === 'nx' ? -1 : 0,
+            s.key === 'py' ? 1 : s.key === 'ny' ? -1 : 0,
+            s.key === 'pz' ? 1 : s.key === 'nz' ? -1 : 0
+          );
         body.add(sticker);
       }
 
@@ -1581,6 +1587,269 @@ function buildCube(order) {
     }
   }
 }
+}
+
+// ---------- 立方体：颜色矩阵存档 / reader（紧凑、不重放历史、转动与撤销均正确）----------
+// 纯色魔方：每个多色块的贴纸颜色互异（角块 3 色 / 棱块 2 色），单色块都是中心块（纯色无姿态），
+// 因此颜色矩阵可唯一反推每块的位置与朝向。中心块在「同位同色」位置之间的置换不影响视觉与转动，可任意指派。
+function cubeFaceIndex(v) {
+  if (v.x > 0.9) return 0; if (v.x < -0.9) return 1;
+  if (v.y > 0.9) return 2; if (v.y < -0.9) return 3;
+  if (v.z > 0.9) return 4; if (v.z < -0.9) return 5;
+  return -1;
+}
+function cubeCellOf(fi, cx, cy, cz) {
+  const maxI = ORDER - 1, id = (v) => (v + maxI) / 2;
+  let r, c;
+  switch (fi) {
+    case 0: r = id(-cy); c = id(cz); break;   // +X
+    case 1: r = id(-cy); c = id(-cz); break;  // -X
+    case 2: r = id(-cz); c = id(cx); break;   // +Y
+    case 3: r = id(cz);  c = id(cx); break;   // -Y
+    case 4: r = id(-cy); c = id(cx); break;   // +Z
+    case 5: r = id(cy);  c = id(cx); break;   // -Z
+  }
+  return r * ORDER + c;
+}
+function cubeColorMatrix() {
+  const M = [[], [], [], [], [], []].map(() => new Array(ORDER * ORDER).fill(-1));
+  const n = new THREE.Vector3();
+  for (const c of cubies) {
+    for (const ch of c.children) {
+      if (!ch.userData.isSticker) continue;
+      n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
+      const fi = cubeFaceIndex(n);
+      if (fi < 0) continue;
+      const cell = cubeCellOf(fi, c.userData.coords.x, c.userData.coords.y, c.userData.coords.z);
+      M[fi][cell] = ch.userData.color;
+    }
+  }
+  return M;
+}
+function cubeReader(matrix) {
+  const maxI = ORDER - 1;
+  const vals = [];
+  for (let v = -maxI; v <= maxI; v += 2) vals.push(v);
+  const interiorVals = vals.filter(v => Math.abs(v) < maxI);
+  // 24 个立方体旋转（去重）
+  const rots = [];
+  const AX = [new THREE.Vector3(1,0,0), new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,1)];
+  for (const a1 of AX) for (const g1 of [0, Math.PI/2, Math.PI, 3*Math.PI/2])
+    for (const a2 of AX) for (const g2 of [0, Math.PI/2, Math.PI, 3*Math.PI/2]) {
+      const q = new THREE.Quaternion().setFromAxisAngle(a1, g1).multiply(new THREE.Quaternion().setFromAxisAngle(a2, g2));
+      let dup = false;
+      for (const r of rots) if (Math.abs(r.x-q.x)<1e-6 && Math.abs(r.y-q.y)<1e-6 && Math.abs(r.z-q.z)<1e-6 && Math.abs(r.w-q.w)<1e-6) { dup = true; break; }
+      if (!dup) rots.push(q);
+    }
+  const items = cubies.map(c => ({
+    c,
+    stickers: c.children.filter(ch => ch.userData.isSticker).map(ch => ({ n: ch.userData.localNormal.clone(), color: ch.userData.color }))
+  }));
+  const used = new Set();
+  const key = (x, y, z) => x + ',' + y + ',' + z;
+  for (const it of items) {
+    let placed = null;
+    for (const q of rots) {
+      const dirs = it.stickers.map(s => s.n.clone().applyQuaternion(q));
+      const faces = [];
+      const P = { x: null, y: null, z: null };
+      let ok = true;
+      for (const d of dirs) {
+        const fi = cubeFaceIndex(d);
+        if (fi < 0) { ok = false; break; }
+        faces.push(fi);
+        if (fi === 0) P.x = maxI; else if (fi === 1) P.x = -maxI;
+        else if (fi === 2) P.y = maxI; else if (fi === 3) P.y = -maxI;
+        else if (fi === 4) P.z = maxI; else P.z = -maxI;
+      }
+      if (!ok) continue;
+      const free = [];
+      if (P.x === null) free.push('x');
+      if (P.y === null) free.push('y');
+      if (P.z === null) free.push('z');
+      const combos = [[]];
+      for (const ax of free) {
+        const next = [];
+        for (const base of combos) for (const v of interiorVals) next.push(base.concat([[ax, v]]));
+        combos.length = 0; combos.push(...next);
+      }
+      for (const combo of combos) {
+        const Pc = { x: P.x, y: P.y, z: P.z };
+        for (const pr of combo) Pc[pr[0]] = pr[1];
+        const k = key(Pc.x, Pc.y, Pc.z);
+        if (used.has(k)) continue;
+        let good = true;
+        for (let i = 0; i < it.stickers.length; i++) {
+          const cell = cubeCellOf(faces[i], Pc.x, Pc.y, Pc.z);
+          if (matrix[faces[i]][cell] !== it.stickers[i].color) { good = false; break; }
+        }
+        if (good) { placed = { Pc: Pc, q: q.clone() }; used.add(k); break; }
+      }
+      if (placed) break;
+    }
+    if (!placed) continue;
+    const p = placed.Pc;
+    it.c.position.set(p.x / 2, p.y / 2, p.z / 2); // 立方体：世界坐标 = 对称坐标 / 2
+    it.c.quaternion.copy(placed.q);
+    it.c.userData.coords.set(p.x, p.y, p.z);
+  }
+}
+
+// ---------- 通用：保存结构统一为「颜色矩阵 + reader」（cube/mega/pyra 一致） ----------
+// 每个模式存一张颜色矩阵：face → [cellColor ...]，cell 由该面已缩放的贴纸中心位置离散化得到。
+// 恢复时 reader 枚举谜题的旋转对称群，把每块贴纸的方向/位置匹配到矩阵，反推位姿。
+// 纯色下每块颜色签名（多色块）唯一，单色块（含灰块）纯色无姿态歧义，故精确还原。
+let MEGA_FACE_CELLS = [];
+let PYRA_FACE_CELLS = [];
+
+// 由已构建的方块，按各面贴纸中心位置离散出稳定 cell 列表（求解态下每面贴纸中心即 cell 中心）
+function buildFaceCells(normals, nearestFn) {
+  const cells = normals.map(() => []);
+  for (const c of cubies) {
+    for (const ch of c.children) {
+      if (!ch.userData.isSticker) continue;
+      const fi = nearestFn(ch.userData.localNormal);
+      if (fi < 0) continue;
+      cells[fi].push(ch.userData.localCenter.clone());
+    }
+  }
+  return cells;
+}
+
+// 谜题的旋转对称群（真旋转 det=+1）：枚举 face0→A、face1→B 的所有候选，筛出把整个法线集映成自身者
+function rotationGroup(normals) {
+  const G = [];
+  const n0 = normals[0], n1 = normals[1];
+  const add = (q) => {
+    for (const g of G) if (Math.abs(g.x - q.x) < 1e-6 && Math.abs(g.y - q.y) < 1e-6 && Math.abs(g.z - q.z) < 1e-6 && Math.abs(g.w - q.w) < 1e-6) return;
+    G.push(q.clone());
+  };
+  for (let A = 0; A < normals.length; A++) {
+    const r0 = new THREE.Quaternion().setFromUnitVectors(n0, normals[A]);
+    for (let B = 0; B < normals.length; B++) {
+      const v = n1.clone().applyQuaternion(r0);
+      const angle = Math.atan2(new THREE.Vector3().crossVectors(v, normals[B]).dot(normals[A]), v.dot(normals[B]));
+      const r1 = new THREE.Quaternion().setFromAxisAngle(normals[A], angle);
+      const q = r1.clone().multiply(r0);
+      let ok = true;
+      for (let i = 0; i < normals.length; i++) {
+        const d = normals[i].clone().applyQuaternion(q);
+        let best = -2;
+        for (let j = 0; j < normals.length; j++) { const dd = d.dot(normals[j]); if (dd > best) best = dd; }
+        if (best < 0.999) { ok = false; break; }
+      }
+      if (ok) add(q);
+    }
+  }
+  return G;
+}
+
+// 五魔/金字塔颜色矩阵：对每个贴纸按方向找面、按中心位置找该面的 cell，写入颜色
+function megaColorMatrix() {
+  const cols = MEGA_NORMALS.map(() => []);
+  for (const c of cubies) {
+    for (const ch of c.children) {
+      if (!ch.userData.isSticker) continue;
+      const fi = nearestMegaFace(ch.userData.localNormal);
+      if (fi < 0) continue;
+      const cells = MEGA_FACE_CELLS[fi];
+      let bi = -1, bd = Infinity;
+      for (let i = 0; i < cells.length; i++) { const d = ch.userData.localCenter.distanceTo(cells[i]); if (d < bd) { bd = d; bi = i; } }
+      cols[fi][bi] = ch.userData.color;
+    }
+  }
+  return cols;
+}
+function pyraColorMatrix() {
+  const cols = PYRA_NORMALS.map(() => []);
+  for (const c of cubies) {
+    for (const ch of c.children) {
+      if (!ch.userData.isSticker) continue;
+      const fi = nearestPyraFace(ch.userData.localNormal);
+      if (fi < 0) continue;
+      const cells = PYRA_FACE_CELLS[fi];
+      let bi = -1, bd = Infinity;
+      for (let i = 0; i < cells.length; i++) { const d = ch.userData.localCenter.distanceTo(cells[i]); if (d < bd) { bd = d; bi = i; } }
+      cols[fi][bi] = ch.userData.color;
+    }
+  }
+  return cols;
+}
+
+// 五魔 reader：枚举旋转对称群，按「贴纸方向→面 + 贴纸中心→cell + 颜色一致」反推每块位姿
+function megaReader(matrix) {
+  if (!matrix || matrix.length !== MEGA_NORMALS.length) return false;
+  const G = rotationGroup(MEGA_NORMALS);
+  const used = new Set();
+  const key = (fi, ci) => fi + '_' + ci;
+  const nrm = new THREE.Vector3(), pos = new THREE.Vector3();
+  for (const c of cubies) {
+    const stickers = c.children.filter(ch => ch.userData.isSticker)
+      .map(ch => ({ nl: ch.userData.localNormal, lc: ch.userData.localCenter, color: ch.userData.color }));
+    let placed = null, assign = null;
+    for (const q of G) {
+      const a = []; let ok = true;
+      for (const s of stickers) {
+        nrm.copy(s.nl).applyQuaternion(q);
+        const fi = nearestMegaFace(nrm);
+        if (fi < 0) { ok = false; break; }
+        pos.copy(s.lc).applyQuaternion(q);
+        const cells = MEGA_FACE_CELLS[fi];
+        let bi = -1, bd = Infinity;
+        for (let i = 0; i < cells.length; i++) { const d = pos.distanceTo(cells[i]); if (d < bd) { bd = d; bi = i; } }
+        if (bi < 0) { ok = false; break; }
+        if (used.has(key(fi, bi))) { ok = false; break; }
+        if (matrix[fi][bi] !== s.color) { ok = false; break; }
+        a.push([fi, bi]);
+      }
+      if (ok) { placed = q; assign = a; break; }
+    }
+    if (!placed) return false;                 // 反推失败 → 交由历史重放兜底
+    for (const x of assign) used.add(key(x[0], x[1]));
+    const q = placed.clone();
+    c.quaternion.copy(q);
+    c.userData.center.copy(c.userData.initialCenter).applyQuaternion(q);
+    c.userData.coords.copy(c.userData.initialCoords).applyQuaternion(q).normalize();
+    c.userData.slabs = megaSlabOf(c.userData.center);
+  }
+  return true;
+}
+function pyraReader(matrix) {
+  if (!matrix || matrix.length !== PYRA_NORMALS.length) return false;
+  const G = rotationGroup(PYRA_NORMALS);
+  const used = new Set();
+  const key = (fi, ci) => fi + '_' + ci;
+  const nrm = new THREE.Vector3(), pos = new THREE.Vector3();
+  for (const c of cubies) {
+    const stickers = c.children.filter(ch => ch.userData.isSticker)
+      .map(ch => ({ nl: ch.userData.localNormal, lc: ch.userData.localCenter, color: ch.userData.color }));
+    let placed = null, assign = null;
+    for (const q of G) {
+      const a = []; let ok = true;
+      for (const s of stickers) {
+        nrm.copy(s.nl).applyQuaternion(q);
+        const fi = nearestPyraFace(nrm);
+        if (fi < 0) { ok = false; break; }
+        pos.copy(s.lc).applyQuaternion(q);
+        const cells = PYRA_FACE_CELLS[fi];
+        let bi = -1, bd = Infinity;
+        for (let i = 0; i < cells.length; i++) { const d = pos.distanceTo(cells[i]); if (d < bd) { bd = d; bi = i; } }
+        if (bi < 0) { ok = false; break; }
+        if (used.has(key(fi, bi))) { ok = false; break; }
+        if (matrix[fi][bi] !== s.color) { ok = false; break; }
+        a.push([fi, bi]);
+      }
+      if (ok) { placed = q; assign = a; break; }
+    }
+    if (!placed) return false;
+    for (const x of assign) used.add(key(x[0], x[1]));
+    const q = placed.clone();
+    c.quaternion.copy(q);
+    c.userData.center.copy(c.userData.initialCenter).applyQuaternion(q);
+    c.userData.coords.copy(c.userData.initialCoords).applyQuaternion(q).normalize();
+    c.userData.slabs = pyraSlabOf(c.userData.center);
+  }
+  return true;
 }
 
 // ---------- 五魔方：正十二面体几何构造 ----------
@@ -1934,6 +2203,7 @@ function buildMegaminx() {
       m.userData.isSticker = true;
       m.userData.localNormal = n.clone();
       m.userData.color = col;
+      m.userData.localCenter = fc.clone();   // 贴纸中心（求解态局部坐标），供颜色矩阵 cell 离散与 reader 位置匹配
       g.add(m);
       stickerCentres.push(fc);
     }
@@ -1962,6 +2232,7 @@ function buildMegaminx() {
   };
 
   for (const k of tuples) addPiece(k);
+  MEGA_FACE_CELLS = buildFaceCells(MEGA_NORMALS, nearestMegaFace); // 离散每面 cell，供颜色矩阵存档/reader 复用
 
   // 每个面中心浮一个文字标签 A~L（与 MEGA_FACE_COLOR 同色），便于把 HUD 编号对应到实体面
   const labelBase = MEGA_FACE_CENTER[0].length() * 0.18;
@@ -2127,6 +2398,7 @@ function buildPyraminx() {
       m.userData.isSticker = true;
       m.userData.localNormal = n.clone();
       m.userData.color = col;
+      m.userData.localCenter = fc.clone();   // 贴纸中心（求解态局部坐标），供颜色矩阵 cell 离散与 reader 位置匹配
       g.add(m);
       stickerCentres.push(fc);
     }
@@ -2149,6 +2421,7 @@ function buildPyraminx() {
   };
 
   for (const k of tuples) addPiece(k);
+  PYRA_FACE_CELLS = buildFaceCells(PYRA_NORMALS, nearestPyraFace); // 离散每面 cell，供颜色矩阵存档/reader 复用
 
   // 中央固定灰色芯，避免从块间缝隙看穿
   PYRA_SHELL = new THREE.Mesh(
@@ -2923,11 +3196,20 @@ function fallbackCopy(txt, done) {
 
 // 撤销上一步：反向旋转并移除记录（不增加步数/计时）
 function undoLast() {
-  if (isRotating || !history.length) return;
-  const h = history.pop();
+  if (isRotating) return;
+  // 从末尾向前找最后一个「用户步」，跳过 scramble 标记的打乱步：
+  // 误触 打乱/复原 后 history 里只剩打乱步，撤销即为 no-op，不会再去回溯打乱步
+  let i = history.length - 1;
+  while (i >= 0 && history[i].scramble) i--;
+  if (i < 0) return;
+  const h = history.splice(i, 1)[0];
   startLayerRotation(h.axis, h.layer, -h.sign, false);
   updateRecordBar();
   if (opLog.length) { opLog.pop(); renderOpLog(); }
+  // 步数递减：撤销不增加步数，但要把计数回退；退回 0 步即初始态，计时清零停止
+  moveCount = Math.max(0, moveCount - 1);
+  movesEl.textContent = String(moveCount);
+  if (moveCount === 0) resetRun();
 }
 
 // ---------- 转动一层 ----------
@@ -3014,16 +3296,19 @@ animate();
 function checkSolved() {
   if (MODE === 'mega') { checkSolvedMega(); return; }
   if (MODE === 'pyra') { checkSolvedPyra(); return; }
-  // 判定复原：每个 cubie 的逻辑坐标都回到初始坐标
+  // 判定复原：六个面各自的贴纸颜色必须一致（纯色魔方，无视块姿态/内部置换）
+  const buckets = [new Set(), new Set(), new Set(), new Set(), new Set(), new Set()];
+  const n = new THREE.Vector3();
   for (const c of cubies) {
-    const p = c.userData.coords;
-    const i = c.userData.initialCoords;
-    if (Math.abs(p.x - i.x) > 1e-3 ||
-        Math.abs(p.y - i.y) > 1e-3 ||
-        Math.abs(p.z - i.z) > 1e-3) {
-      return;
+    for (const ch of c.children) {
+      if (!ch.userData.isSticker) continue;
+      n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
+      const fi = cubeFaceIndex(n);
+      if (fi < 0) continue;
+      buckets[fi].add(ch.userData.color);
     }
   }
+  for (const b of buckets) if (b.size > 1) return;
   stopRun(); // 复原成功停止计时
 }
 
@@ -3392,7 +3677,9 @@ window.addEventListener('resize', () => {
         p: [R(camera.position.x), R(camera.position.y), R(camera.position.z)],
         t: [R(controls.target.x), R(controls.target.y), R(controls.target.z)],
         q: [R(camera.quaternion.x), R(camera.quaternion.y), R(camera.quaternion.z), R(camera.quaternion.w)]
-      }
+      },
+      // 统一快速恢复：三种模式均存颜色矩阵（reader 反推块位姿，无需重放历史）
+      matrix: (MODE === 'cube') ? cubeColorMatrix() : (MODE === 'mega') ? megaColorMatrix() : pyraColorMatrix(),
     };
   }
   // 从旧 v1 单槽存档提取某一模式的状态对象
@@ -3436,7 +3723,7 @@ window.addEventListener('resize', () => {
       c.modes[MODE] = buildModeState(); // 只覆盖当前模式，其它模式与全局 bg 保留
       c.mode = MODE;                    // 记录最后活跃模式
       c.bg = bg;                        // 全局背景偏好（跨模式共享）
-      // 紧凑存档：只存「操作历史 + 元信息 + 视角」，不存逐块浮点坐标
+      // 紧凑存档：三种模式均存颜色矩阵（cube 6 面 / mega 12 面 / pyra 4 面），reader 反推块位姿；历史仅用于撤销，恢复时不重放
       rawSet(JSON.stringify(c));
     } catch (e) { /* 隐私模式 / 配额超限时静默忽略 */ }
   }
@@ -3454,28 +3741,24 @@ window.addEventListener('resize', () => {
       if (order !== (MODE === 'mega' ? MEGA_ORDER : MODE === 'pyra' ? PYRA_ORDER : ORDER) && typeof window.setOrder === 'function') {
         window.setOrder(order);
       }
-      // 重建状态：优先「重放操作历史」重建（紧凑存档、无浮点漂移、与转动逻辑完全一致）
-      var replayed = false;
-      if (ms.history && ms.history.length) {
+      // 快速恢复（无重放、无卡顿）：三种模式统一用颜色矩阵 reader 反推块位姿
+      var restored = false;
+      if (ms.matrix) {
+        try {
+          if (MODE === 'cube') restored = cubeReader(ms.matrix);
+          else if (MODE === 'mega') restored = megaReader(ms.matrix);
+          else if (MODE === 'pyra') restored = pyraReader(ms.matrix);
+        } catch (eR) { restored = false; }
+      }
+      // 兜底：极旧存档或 reader 失败 → 重放操作历史
+      if (!restored && ms.history && ms.history.length) {
         try {
           for (var r = 0; r < ms.history.length; r++) {
             var hr = ms.history[r];
             waitRotate(new THREE.Vector3(hr.a[0], hr.a[1], hr.a[2]), hr.layer, hr.sign);
           }
-          replayed = true;
-        } catch (eRe) { replayed = false; }
-      }
-      // 回退：极旧存档逐块坐标（新格式一般不带 cubies，需 cubies 数量匹配）
-      if (!replayed && ms.cubies) {
-        if (ms.cubies.length !== cubies.length) return false;
-        for (var i = 0; i < cubies.length; i++) {
-          var s = ms.cubies[i], c = cubies[i];
-          c.position.fromArray(s.p);
-          c.quaternion.fromArray(s.q);
-          c.userData.coords.set(s.co[0], s.co[1], s.co[2]);
-          if (s.ce && c.userData.center) c.userData.center.fromArray(s.ce);
-          if (s.sl && c.userData.slabs) c.userData.slabs = s.sl.slice();
-        }
+          restored = true;
+        } catch (eRe) { restored = false; }
       }
       // 重建历史（setOrder 已清空 history.length=0）；重放不会写 history，需手动补回
       history.length = 0;
