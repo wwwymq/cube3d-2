@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.20" name="app-version">
+<meta content="1.2.21" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1415,6 +1415,7 @@ const INNER = 0x080808;
 // 单个贴纸材质（带小缝隙的圆角感，用纯色即可）
 function makeMaterials(stickers) {
   // stickers: {px,nx,py,ny,pz,nz} 各自颜色或 null
+  // 注意：本函数当前未被调用（立方体贴纸实际在 buildCube 内直接 new MeshLambertMaterial，见 v1.2.21）
   const c = (col) => new THREE.MeshStandardMaterial({
     color: col, roughness: 0.45, metalness: 0.05
   });
@@ -1461,7 +1462,7 @@ const MEGA_DRAG_THRESHOLD = 0.4;   // 触发转面所需的最小世界空间拖
 // 层切偏移比例 c/rIn（外/中/外三层分界，必须 > 0.4472。
 // 0.68 时心块约占面 38%，棱块/角块宽）
 const MEGA_LAYER_RATIO = 0.68;
-const MEGA_SHRINK = 0.96;          // 每块向自身重心收缩，形成块间黑色缝隙
+const MEGA_SHRINK = 1.0;           // 不收缩：块间正好贴合、无黑色缝隙（与立方体一致，v1.2.21）
 const MEGA_STICKER_INSET = 0.88;   // 贴纸相对所在外表面内缩（留出黑色边框）
 const MEGA_STICKER_LIFT = 0.008;   // 贴纸沿法线抬起，避免与本体共面闪烁
 const MEGA_FACE_LABEL = ['A','B','C','D','E','F','G','H','I','J','K','L'];
@@ -1469,9 +1470,6 @@ const HEX_NAME = {           // 颜色 hex → 中文名（用于 HUD 面标签�
   0xf5f5f5: '白', 0xffd600: '黄', 0xe53935: '红', 0xff6f00: '橙',
   0x1e88e5: '蓝', 0x43a047: '绿', 0x8e24aa: '紫', 0x00bcd4: '青',
   0xff4081: '粉', 0x8bc34a: '浅绿', 0x283593: '靛', 0x263238: '黑',
-  // 6 色方案加大色差后的新色值（上面 6 色的旧值仍被 twelve 方案复用，不可删）
-  0xfafafa: '白', 0xffe000: '黄', 0xb71234: '红', 0xf04e00: '橙',
-  0x0046ad: '蓝', 0x009b48: '绿',
 };
 // 五魔方两套配色：
 //  six    = 6 色标准版（商业/速拧主流）：白/黄/红/橙/蓝/绿，每色占 2 个对跖面
@@ -1479,12 +1477,12 @@ const HEX_NAME = {           // 颜色 hex → 中文名（用于 HUD 面标签�
 // ★ 重要结论（v1.2.20）：6 色方案的邻接关系与色序无关 —— 枚举 5 种环色全部 120 种排列，
 //   得到的「相邻颜色对」集合完全相同，6 色两两皆相邻（15 对 = C(6,2)）。故旧注释所称
 //   「穷举最优色序使相近色不相邻」在此拓扑下无效，改善辨识度只能靠调整色值本身拉大色差。
-//   当前 six 色值按 CIE Lab ΔE76（阈值 70）选取：相对旧值 橙-黄 59.0→77.3、红-橙 34.3→43.0，
-//   15 对中低于阈值的由 3 对降至 1 对；暖色三色主要靠明度差分离（深红 L*39 / 亮橙 L*56 / 明黄 L*89）。
+//   （v1.2.21 修正：原 6 色在「纯漫反射 Lambert 材质、去掉 specular 高光」后辨识度已足够，
+//    故回退 v1.2.20 的改色；specular 不乘 albedo、直接往表面叠白光，正是黄/橙在光照下发灰难分的真因。）
 const MEGA_SCHEME = {
   six: {
-    top: 0xfafafa,
-    ring: [0xb71234, 0x009b48, 0xf04e00, 0x0046ad, 0xffe000], // 上环(环绕顶的顺时针)：红 绿 橙 蓝 黄
+    top: 0xf5f5f5,
+    ring: [0xe53935, 0x43a047, 0xff6f00, 0x1e88e5, 0xffd600], // 上环(环绕顶的顺时针)：红 绿 橙 蓝 黄（原 6 色，v1.2.21 回退）
     pair: null,                                                               // 对跖面同色
   },
   twelve: {
@@ -1574,8 +1572,10 @@ function buildCube(order) {
           if (!onFace) continue;
           const sticker = new THREE.Mesh(
             stickerGeo,
-            new THREE.MeshStandardMaterial({
-              color: s.color, roughness: 0.35, metalness: 0.0,
+            // 纯漫反射(Lambert)：无 specular 高光。specular 不乘 albedo、而是直接在表面叠白光，
+            // 会把饱和色冲淡成奶白（黄/橙尤其明显），严重损害配色辨识度 —— 故改用无高光材质（v1.2.21）
+            new THREE.MeshLambertMaterial({
+              color: s.color,
               polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
             })
           );
@@ -1912,8 +1912,9 @@ const _megaGeoCache = new Map();
 const _megaMatCache = new Map();
 function megaMat(color) {
   if (!_megaMatCache.has(color)) {
-    _megaMatCache.set(color, new THREE.MeshStandardMaterial({
-      color, roughness: 0.4, metalness: 0.05,
+    // 纯漫反射(Lambert)：无 specular 高光（specular 叠白会把黄/橙冲淡成奶白，见 v1.2.21）
+    _megaMatCache.set(color, new THREE.MeshLambertMaterial({
+      color,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
     }));
   }
@@ -2252,7 +2253,7 @@ function buildMegaminx() {
 const PYRA_SCALE = 0.95;            // 整体缩放，使尺寸与 3 阶魔方相当
 const PYRA_TURN = Math.PI * 2 / 3;  // 每步 120°
 const PYRA_DRAG_THRESHOLD = 0.4;    // 触发转面最小拖拽距离
-const PYRA_SHRINK = 0.96;           // 块间黑色缝隙
+const PYRA_SHRINK = 1.0;            // 不收缩：块间正好贴合、无黑色缝隙（与立方体一致，v1.2.21）
 const PYRA_STICKER_INSET = 0.82;    // 贴纸相对外表面内缩
 const PYRA_STICKER_LIFT = 0.01;     // 贴纸沿法线抬起
 const PYRA_LAYER_DOT = 0.6;         // 兜底余弦阈值（coords 为单位向量）
