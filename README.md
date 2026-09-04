@@ -30,6 +30,9 @@ python3 -m http.server 8123
 
 ## 版本
 
+- v1.2.22
+  - **三种魔方对象常驻内存、模式切换瞬时无卡顿**：`buildPuzzle()` 引入按「模式 + 阶数 + 配色」签名的缓存层（`modeBuilds`）。首次访问某配置才 `new` 几何并涂色、由 `applyModeState` 按存档恢复；再次切回直接 `detachActiveObjects` + `attachEntry` 换挂几何并恢复全套易失全局变量（阶数/配色全局、`_matrix` 颜色矩阵、`history`/`scrambleMoves` 历史步、步数、计时、外壳），**跳过重建与重贴**，消除切模式掉帧。
+  - **修复「旧缓存复活」类回归（清除存档 / 阶数变化 / 配色切换）**：缓存引入后，曾访问过的高阶或旧配色会把清除前的打乱态留存内存，导致「清除存档后加阶数」「切回旧阶数/旧配色」时命中旧缓存、显出已清除的进度。新增 `clearPuzzleCacheForMode(mode)` 在 `clearSave()`、`setOrder()`、`schemeSwitch()` 三处均作废该模式名下全部阶数/配色缓存，使同模式内的任意配置变化都重建为全新复原态；跨模式切换（cube/mega/pyra）仍保留各自进度、瞬时常驻（由 `setMode` 的 `snapshotActiveMode` 负责，未改动）。
 - v1.2.21
   - 贴纸材质由 `MeshStandardMaterial` 改为 **`MeshLambertMaterial`（纯漫反射、无 specular 高光）**：specular 不乘 albedo、直接往表面叠白光，会把饱和色（尤其黄/橙）冲淡成奶白，是「光照下黄/橙难区分」的真因；去高光后贴纸为真实色，辨识度恢复。灯光强度维持原始值。
   - 五魔方 **6 色方案回退到原始标准色**（白 `#f5f5f5` / 红 `#e53935` / 橙 `#ff6f00` / 黄 `#ffd600` / 绿 `#43a047` / 蓝 `#1e88e5`）：原以为需加大色差（v1.2.20），实测黄/橙难分主要是 specular 发灰所致，去高光后即足够，故回退——原色橙-黄 ΔE76≈59 偏低，但无高光叠加后绿通道差（黄 214 / 橙 111）得以保留，不再发灰。

@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.21" name="app-version">
+<meta content="1.2.22" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1626,18 +1626,7 @@ function cubeCellOf(fi, cx, cy, cz) {
 }
 function cubeColorMatrix() {
   const M = [[], [], [], [], [], []].map(() => new Array(ORDER * ORDER).fill(-1));
-  const n = new THREE.Vector3();
-  for (const c of cubies) {
-    for (const ch of c.children) {
-      if (!ch.userData.isSticker) continue;
-      n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
-      const fi = cubeFaceIndex(n);
-      if (fi < 0) continue;
-      const co = c.position.clone().multiplyScalar(2); // 逻辑坐标 = 2*position，与建块一致
-      const cell = cubeCellOf(fi, co.x, co.y, co.z);
-      M[fi][cell] = ch.userData.color;
-    }
-  }
+  for (const c of cubies) cubeWriteSticker(M, c);
   return M;
 }
 // 恢复：复位到标准位（白色方块）再按颜色矩阵重设贴纸颜色；不反推姿态，几何转动逻辑不变。
@@ -1728,51 +1717,22 @@ function buildFaceCells(normals, nearestFn) {
   return cells;
 }
 function megaColorMatrix() {
-  const cols = MEGA_NORMALS.map(() => []);
-  const n = new THREE.Vector3(), p = new THREE.Vector3();
-  for (const c of cubies) {
-    for (const ch of c.children) {
-      if (!ch.userData.isSticker) continue;
-      n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
-      const fi = nearestMegaFace(n);
-      if (fi < 0) continue;
-      // 当前贴纸的射线方向：从中心指向其当前位置，与槽位射线做点积取最吻合者
-      p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion).normalize();
-      const dirs = MEGA_FACE_CELLS[fi];
-      let bi = -1, bd = -2;
-      for (let i = 0; i < dirs.length; i++) { const dot = p.dot(dirs[i]); if (dot > bd) { bd = dot; bi = i; } }
-      if (bi < 0) continue;
-      cols[fi][bi] = ch.userData.color;
-    }
-  }
+  const M = MEGA_NORMALS.map(() => []);
+  for (const c of cubies) megaWriteSticker(M, c);
   if (window.__MDEBUG) {
     let holes = 0, lens = [];
-    for (let f = 0; f < cols.length; f++) {
-      lens.push(cols[f].length);
-      for (let i = 0; i < cols[f].length; i++) if (cols[f][i] == null) holes++;
+    for (let f = 0; f < M.length; f++) {
+      lens.push(M[f].length);
+      for (let i = 0; i < M[f].length; i++) if (M[f][i] == null) holes++;
     }
-    console.log('[MCM] MEGA_ORDER', MEGA_ORDER, 'faces', cols.length, 'perFaceLens', JSON.stringify(lens), 'holes', holes, 'sample[0]', JSON.stringify(cols[0]));
+    console.log('[MCM] MEGA_ORDER', MEGA_ORDER, 'faces', M.length, 'perFaceLens', JSON.stringify(lens), 'holes', holes, 'sample[0]', JSON.stringify(M[0]));
   }
-  return cols;
+  return M;
 }
 function pyraColorMatrix() {
-  const cols = PYRA_NORMALS.map(() => []);
-  const n = new THREE.Vector3(), p = new THREE.Vector3();
-  for (const c of cubies) {
-    for (const ch of c.children) {
-      if (!ch.userData.isSticker) continue;
-      n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
-      const fi = nearestPyraFace(n);
-      if (fi < 0) continue;
-      p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion).normalize();
-      const dirs = PYRA_FACE_CELLS[fi];
-      let bi = -1, bd = -2;
-      for (let i = 0; i < dirs.length; i++) { const dot = p.dot(dirs[i]); if (dot > bd) { bd = dot; bi = i; } }
-      if (bi < 0) continue;
-      cols[fi][bi] = ch.userData.color;
-    }
-  }
-  return cols;
+  const M = PYRA_NORMALS.map(() => []);
+  for (const c of cubies) pyraWriteSticker(M, c);
+  return M;
 }
 function megaPaintFromMatrix(M) {
   if (window.__MDEBUG) {
@@ -1825,6 +1785,82 @@ function pyraPaintFromMatrix(M) {
   }
   return true;
 }
+
+// ---------- 颜色矩阵：增量更新（仅重算旋转层的贴纸） ----------
+// 颜色矩阵常驻内存：一次层旋转是旋转层内块之间的闭合置换——贴纸颜色本身不变，
+// 变的只是它当前落在哪个 (面, 槽)；非旋转块既不动也不变色，其矩阵项天然有效。
+// 故正常转动后只需把 anim.moved / waitRotate 选中的「旋转层」贴纸重写进矩阵，
+// 不必像 *ColorMatrix() 那样每次遍历全部块+全部贴纸（五魔/金字塔还省掉每片对
+// 整张槽位射线表的最近邻搜索）。
+// 下面 *_WriteSticker 是「单贴纸写矩阵」的唯一实现，全量扫描与增量更新共用，
+// 保证两套路径算出的 (面, 槽) 完全一致，恢复不会错位。
+let _matrix = null;        // 当前模式颜色矩阵（与 *ColorMatrix() 同构）
+let _matrixDirty = true;   // 为 true 时，下一次 buildModeState 须全量重建
+
+function cubeWriteSticker(M, c) {
+  const n = new THREE.Vector3(), co = new THREE.Vector3().copy(c.position).multiplyScalar(2);
+  for (const ch of c.children) {
+    if (!ch.userData.isSticker) continue;
+    n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
+    const fi = cubeFaceIndex(n);
+    if (fi < 0) continue;
+    const cell = cubeCellOf(fi, co.x, co.y, co.z);
+    M[fi][cell] = ch.userData.color;
+  }
+}
+function megaWriteSticker(M, c) {
+  const n = new THREE.Vector3(), p = new THREE.Vector3();
+  for (const ch of c.children) {
+    if (!ch.userData.isSticker) continue;
+    n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
+    const fi = nearestMegaFace(n);
+    if (fi < 0) continue;
+    p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion).normalize();
+    const dirs = MEGA_FACE_CELLS[fi];
+    let bi = -1, bd = -2;
+    for (let i = 0; i < dirs.length; i++) { const dot = p.dot(dirs[i]); if (dot > bd) { bd = dot; bi = i; } }
+    if (bi < 0) continue;
+    M[fi][bi] = ch.userData.color;
+  }
+}
+function pyraWriteSticker(M, c) {
+  const n = new THREE.Vector3(), p = new THREE.Vector3();
+  for (const ch of c.children) {
+    if (!ch.userData.isSticker) continue;
+    n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
+    const fi = nearestPyraFace(n);
+    if (fi < 0) continue;
+    p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion).normalize();
+    const dirs = PYRA_FACE_CELLS[fi];
+    let bi = -1, bd = -2;
+    for (let i = 0; i < dirs.length; i++) { const dot = p.dot(dirs[i]); if (dot > bd) { bd = dot; bi = i; } }
+    if (bi < 0) continue;
+    M[fi][bi] = ch.userData.color;
+  }
+}
+// 全量重建当前模式内存矩阵：构建 / 配色切换 / 阶数变化 / 复原重绘后调用
+function rebuildMatrix() {
+  if (MODE === 'cube') _matrix = cubeColorMatrix();
+  else if (MODE === 'mega') _matrix = megaColorMatrix();
+  else _matrix = pyraColorMatrix();
+  _matrixDirty = false;
+}
+function markMatrixDirty() { _matrixDirty = true; }
+// 以存档矩阵作为内存矩阵（恢复成功时），省去一次重扫；贴图结果与之一致
+function setCurrentMatrix(M) { _matrix = M; _matrixDirty = false; }
+// 增量更新：仅把 moved（旋转层）的贴纸写回矩阵。
+// moved 元素可为 {c,...}（finishRotation 的 anim.moved）或裸 cubie（waitRotate 的 selectMoved 结果）。
+function updateMatrixForMoved(moved) {
+  if (!_matrix) { rebuildMatrix(); return; }
+  for (const m of moved) {
+    const c = (m && m.c) ? m.c : m;
+    if (MODE === 'cube') cubeWriteSticker(_matrix, c);
+    else if (MODE === 'mega') megaWriteSticker(_matrix, c);
+    else pyraWriteSticker(_matrix, c);
+  }
+  _matrixDirty = false;
+}
+
 // 复位到复原态：复位几何 + 重涂初始颜色（颜色矩阵模型下贴纸颜色会被改写，必须能回到初始色）
 function repaintSolved() {
   for (const c of cubies) {
@@ -1840,6 +1876,7 @@ function repaintSolved() {
       else ch.material = megaMat(col);
     }
   }
+  rebuildMatrix(); // 复原重涂改变全贴纸颜色，刷新内存颜色矩阵
 }
 
 // ---------- 五魔方：正十二面体几何构造 ----------
@@ -2591,12 +2628,143 @@ function snapToCanon(c) {
   }
 }
 
-function buildPuzzle() {
-  for (const c of cubies) {
-    cubeGroup.remove(c);
-    c.traverse(o => { if (o.material && o.material.dispose) o.material.dispose(); });
-  }
+// ---------- 已构建魔方的常驻缓存（切模式/阶数/配色时直接换挂，跳过重建与重贴存档） ----------
+// 每个「模式 + 阶数 + 配色」配置对应一个完整实时状态条目，常驻内存：切走前固化进度，切回直接换挂。
+const modeBuilds = Object.create(null); // sig -> 条目
+let activeSig = null;        // 当前挂在场景里的配置签名
+let liveAttached = false;    // activeSig 对应的对象是否已加入场景
+let lastBuildWasCached = false; // 本次 buildPuzzle 是否命中缓存（供 setMode 包装跳过 applyModeState）
+
+function puzzleSig() {
+  if (MODE === 'mega') return 'mega:' + MEGA_ORDER + ':' + MEGA_SCHEME_NAME;
+  if (MODE === 'pyra') return 'pyra:' + PYRA_ORDER;
+  return 'cube:' + ORDER;
+}
+
+// 离开当前模式前：暂停计时器并把当前实时进度（几何/全局变量/颜色矩阵/历史）固化进条目
+function snapshotActiveMode() {
+  if (!activeSig || !liveAttached) return;
+  const e = modeBuilds[activeSig];
+  if (!e) return;
+  stopRun();          // 停掉后台计时 interval，并把已跑时间累加到 elapsed
+  saveEntryState(e);
+}
+
+// 仅把当前挂在场景里的对象移除（不销毁、不另存，对象由条目保留）
+function detachActiveObjects() {
+  if (!activeSig || !liveAttached) return;
+  for (const c of cubies) cubeGroup.remove(c);
   cubies.length = 0;
+  if (MEGA_SHELL) cubeGroup.remove(MEGA_SHELL);
+  if (PYRA_SHELL) cubeGroup.remove(PYRA_SHELL);
+  for (const s of faceLabelSprites) faceLabelsGroup.remove(s);
+  faceLabelSprites.length = 0;
+  liveAttached = false;
+}
+
+// 把条目（几何 + 模式全局变量 + 状态）挂回场景并恢复为活动配置
+function attachEntry(e) {
+  restoreEntryGlobals(e);
+  for (const c of e.cubies) cubeGroup.add(c);
+  cubies.length = 0; cubies.push(...e.cubies);
+  MEGA_SHELL = e.megaShell || null; if (MEGA_SHELL) cubeGroup.add(MEGA_SHELL);
+  PYRA_SHELL = e.pyraShell || null; if (PYRA_SHELL) cubeGroup.add(PYRA_SHELL);
+  for (const s of e.faceLabelSprites) faceLabelsGroup.add(s);
+  faceLabelSprites.length = 0; faceLabelSprites.push(...e.faceLabelSprites);
+  _matrix = e.matrix; _matrixDirty = false;
+  history.length = 0; for (const h of e.history) history.push(h);
+  scrambleMoves.length = 0; for (const s of e.scrambleMoves) scrambleMoves.push(s);
+  moveCount = e.moveCount; movesEl.textContent = String(moveCount);
+  timer.elapsed = e.timerElapsed || 0; timer.running = false;
+  if (timer.id) { clearInterval(timer.id); timer.id = null; }
+  timeEl.textContent = (typeof fmtTime === 'function') ? fmtTime(timer.elapsed) : '00:00';
+  activeSig = e.sig; liveAttached = true;
+}
+
+function restoreEntryGlobals(e) {
+  if (e.MEGA_FACE_COLOR !== undefined) {
+    MEGA_FACE_COLOR = e.MEGA_FACE_COLOR; COLOR_NAME_BY_FACE = e.COLOR_NAME_BY_FACE;
+    MEGA_NORMALS = e.MEGA_NORMALS; MEGA_FACE_CENTER = e.MEGA_FACE_CENTER;
+    MEGA_ORDER = e.MEGA_ORDER; MEGA_AXES = e.MEGA_AXES; MEGA_FACE_AXIS = e.MEGA_FACE_AXIS;
+    MEGA_T = e.MEGA_T; MEGA_K = e.MEGA_K; MEGA_RIN = e.MEGA_RIN; MEGA_DELTA = e.MEGA_DELTA;
+    MEGA_FACE_CELLS = e.MEGA_FACE_CELLS; MEGA_LAYER_DOT = e.MEGA_LAYER_DOT;
+  } else if (e.PYRA_VERTS !== undefined) {
+    PYRA_ORDER = e.PYRA_ORDER; PYRA_VERTS = e.PYRA_VERTS; PYRA_NORMALS = e.PYRA_NORMALS;
+    PYRA_FACE_CENTER = e.PYRA_FACE_CENTER; PYRA_FACES = e.PYRA_FACES; PYRA_AXES = e.PYRA_AXES;
+    PYRA_FACE_CELLS = e.PYRA_FACE_CELLS;
+  } else {
+    ORDER = e.ORDER;
+  }
+}
+
+function saveEntryObjects(e) {
+  if (MODE === 'mega') {
+    e.MEGA_FACE_COLOR = MEGA_FACE_COLOR; e.COLOR_NAME_BY_FACE = COLOR_NAME_BY_FACE;
+    e.MEGA_NORMALS = MEGA_NORMALS; e.MEGA_FACE_CENTER = MEGA_FACE_CENTER;
+    e.MEGA_ORDER = MEGA_ORDER; e.MEGA_AXES = MEGA_AXES; e.MEGA_FACE_AXIS = MEGA_FACE_AXIS;
+    e.MEGA_T = MEGA_T; e.MEGA_K = MEGA_K; e.MEGA_RIN = MEGA_RIN; e.MEGA_DELTA = MEGA_DELTA;
+    e.MEGA_FACE_CELLS = MEGA_FACE_CELLS; e.MEGA_LAYER_DOT = MEGA_LAYER_DOT;
+    e.megaShell = MEGA_SHELL;
+  } else if (MODE === 'pyra') {
+    e.PYRA_ORDER = PYRA_ORDER; e.PYRA_VERTS = PYRA_VERTS; e.PYRA_NORMALS = PYRA_NORMALS;
+    e.PYRA_FACE_CENTER = PYRA_FACE_CENTER; e.PYRA_FACES = PYRA_FACES; e.PYRA_AXES = PYRA_AXES;
+    e.PYRA_FACE_CELLS = PYRA_FACE_CELLS; e.pyraShell = PYRA_SHELL;
+  } else {
+    e.ORDER = ORDER;
+  }
+  e.cubies = cubies.slice();
+  e.faceLabelSprites = faceLabelSprites.slice();
+}
+
+function saveEntryState(e) {
+  saveEntryObjects(e);
+  if (_matrixDirty || !_matrix) rebuildMatrix();
+  e.matrix = _matrix;
+  e.history = history.slice();
+  e.scrambleMoves = scrambleMoves.slice();
+  e.moveCount = moveCount;
+  e.timerElapsed = timer.elapsed;
+}
+
+// 由 applyModeState 末尾调用：固化当前模式的完整实时状态（首次访问或恢复后登记进缓存）
+function cacheCurrentMode() {
+  const sig = puzzleSig();
+  const e = modeBuilds[sig] || (modeBuilds[sig] = { sig });
+  saveEntryState(e);
+  activeSig = sig; liveAttached = true;
+}
+
+// 清除存档时同步作废该模式的内存缓存（含其所有阶数/配色）。
+// 否则同模式的高阶缓存（如 cube:5）会残留清除前的打乱态，
+// 之后把阶数调回该值时会命中旧缓存、把已清除的进度重新显出。
+// 只清「当前模式」对应的键，与 clearSave() 仅清当前模式存档的语义一致。
+function clearPuzzleCacheForMode(mode) {
+  const prefix = mode + ':';
+  for (const k in modeBuilds) {
+    if (k.indexOf(prefix) === 0) delete modeBuilds[k];
+  }
+  if (activeSig && activeSig.indexOf(prefix) === 0) {
+    detachActiveObjects(); // 摘除当前在场几何，强制下次重建
+    activeSig = null;
+    liveAttached = false;
+  }
+}
+
+function buildPuzzle() {
+  const sig = puzzleSig();
+  const cached = modeBuilds[sig];
+  if (cached && cached.cubies && cached.cubies.length) {
+    // 命中缓存：换挂已有几何 + 恢复全局变量与状态，跳过重建与重贴
+    detachActiveObjects();
+    attachEntry(cached);
+    lastBuildWasCached = true;
+    // 规范位姿表 / 旋转群依赖当前 cubies 与全局变量，换挂后重算（开销极小）
+    buildCanonTable();
+    buildOrientationGroup();
+    return;
+  }
+  // 全新构建（同 setMode / setOrder / 配色切换 / 首次访问）
+  detachActiveObjects();
   if (MEGA_SHELL) { cubeGroup.remove(MEGA_SHELL); MEGA_SHELL = null; }
   if (PYRA_SHELL) { cubeGroup.remove(PYRA_SHELL); PYRA_SHELL = null; }
   for (const s of faceLabelSprites) faceLabelsGroup.remove(s);
@@ -2607,6 +2775,12 @@ function buildPuzzle() {
   // 重建规范位姿表 / 旋转群（用于转动后吸附，消除浮点累计误差）
   buildCanonTable();
   buildOrientationGroup();
+  rebuildMatrix(); // 构建后刷新内存颜色矩阵（与新建 cubies / 当前 MODE 一致）
+  // 登记进缓存（几何 + 模式全局变量；颜色矩阵/历史由 applyModeState 末尾的 cacheCurrentMode 补全）
+  const e = modeBuilds[sig] || (modeBuilds[sig] = { sig });
+  saveEntryObjects(e);
+  activeSig = sig; liveAttached = true;
+  lastBuildWasCached = false;
 }
 // 当前模式下的单步转角
 function turnAngle() { return MODE === 'mega' ? MEGA_TURN : MODE === 'pyra' ? PYRA_TURN : Math.PI / 2; }
@@ -3468,6 +3642,7 @@ function finishRotation() {
     m.c.quaternion.copy(m.quat0).premultiply(qEnd);
     snapToCanon(m.c); // 吸附回规范位姿，消除浮点累计误差（防体素漂移）
   }
+  updateMatrixForMoved(anim.moved); // 增量更新颜色矩阵：仅旋转层
   isRotating = false;
   anim = null;
   const solved = checkSolved();
@@ -3589,6 +3764,7 @@ function waitRotate(axis, layer, sign, cb) {
     c.applyMatrix4(rot);   // 旋转 group 的 position+quaternion；层归属由 selectMoved 当场推出，不再维护 coords/slabs
     snapToCanon(c);        // 吸附回规范位姿，消除浮点累计误差（打乱/复原/恢复批量转动同样受益）
   }
+  updateMatrixForMoved(moved); // 增量更新颜色矩阵：打乱/复原形如旋转层
   if (cb) setTimeout(cb, 30);
 }
 
@@ -3622,18 +3798,22 @@ function setOrder(n) {
     if (n < 2) n = 2;
     if (n > 10) n = 10;               // 五魔方支持 2–10 阶
     if (n === MEGA_ORDER) return;
-    MEGA_ORDER = n;
   } else if (MODE === 'pyra') {
     if (n < 3) n = 3;
     if (n > 20) n = 20;               // 金字塔支持 3–20 阶
     if (n === PYRA_ORDER) return;
-    PYRA_ORDER = n;
   } else {
     if (n < 2) n = 2;
     if (n > 20) n = 20;
     if (n === ORDER) return;
-    ORDER = n;
   }
+  // 阶数变化时作废本模式所有阶数的缓存，使切换到的目标阶数总是重建为全新复原态，
+  // 避免切回某个曾访问过的高阶时命中旧缓存、复活之前残留的打乱态（与 clearSave 同一类问题）。
+  // 注意：只清「当前模式」的键，不影响其它模式（cube/mega/pyra 互相切换仍常驻、保留进度）。
+  clearPuzzleCacheForMode(MODE);
+  if (MODE === 'mega') MEGA_ORDER = n;
+  else if (MODE === 'pyra') PYRA_ORDER = n;
+  else ORDER = n;
   const orderInput = document.getElementById('orderVal');
   orderInput.value = String(MODE === 'mega' ? MEGA_ORDER : MODE === 'pyra' ? PYRA_ORDER : ORDER);
   buildPuzzle();
@@ -3672,6 +3852,8 @@ document.getElementById('schemeSwitch').addEventListener('click', (e) => {
   if (!btn) return;
   const name = btn.dataset.scheme;
   if (name === MEGA_SCHEME_NAME || isRotating) return;
+  // 配色切换同样作废本模式所有阶数/配色缓存，避免切回旧配色时命中旧缓存、复活残留的打乱态
+  clearPuzzleCacheForMode(MODE);
   MEGA_SCHEME_NAME = name;
   document.querySelectorAll('#schemeSwitch .mode-btn').forEach(b => b.classList.toggle('active', b === btn));
   if (MODE === 'mega') {
@@ -3716,16 +3898,24 @@ function setMode(mode) {
   if (isRotating) return;
   if (mode !== 'cube' && mode !== 'mega' && mode !== 'pyra') return;
   if (mode === MODE) return;
+  snapshotActiveMode(); // 固化当前模式进度并暂停计时器（须在改写 MODE 前）
   MODE = mode;
   buildPuzzle();
   fitCamera();
-  history.length = 0;
-  scrambleMoves.length = 0;
-  moveCount = 0;
-  movesEl.textContent = '0';
-  updateRecordBar();
-  opLog.length = 0; renderOpLog();
-  resetRun();
+  if (!lastBuildWasCached) {
+    // 首次访问该配置：清空进度，由 setMode 包装按存档重贴
+    history.length = 0;
+    scrambleMoves.length = 0;
+    moveCount = 0;
+    movesEl.textContent = '0';
+    updateRecordBar();
+    opLog.length = 0; renderOpLog();
+    resetRun();
+  } else {
+    // 命中缓存：进度已由 attachEntry 恢复，仅刷新显示
+    updateRecordBar();
+    opLog.length = 0; renderOpLog();
+  }
   updateModeUI();
   checkSolved();
 }
@@ -3810,6 +4000,8 @@ window.addEventListener('resize', () => {
     if (!c || c.v !== 2) { rawRemove(); return; } // 旧单槽格式：整体清除（兼容）
     if (!c.modes) c.modes = {};
     c.modes[MODE] = null;
+    // 同步作废该模式的内存缓存，避免清除后切到高阶仍命中旧缓存（残留打乱态）
+    try { clearPuzzleCacheForMode(MODE); } catch (e) {}
     try { rawSet(JSON.stringify(c)); } catch (e) {}
   }
   function hasGlobals() {
@@ -3836,7 +4028,7 @@ window.addEventListener('resize', () => {
       },
       // 颜色矩阵快照：恢复时直接贴图到标准位白色方块（不重放、不反推姿态）
       matrixVer: COLOR_MATRIX_VER,
-      matrix: (MODE === 'cube') ? cubeColorMatrix() : (MODE === 'mega') ? megaColorMatrix() : pyraColorMatrix(),
+      matrix: (function () { if (_matrixDirty || !_matrix) rebuildMatrix(); return _matrix; })(),
     };
   }
   // 从旧 v1 单槽存档提取某一模式的状态对象
@@ -3930,6 +4122,7 @@ window.addEventListener('resize', () => {
         else if (MODE === 'mega') restored = megaPaintFromMatrix(ms.matrix);
         else restored = pyraPaintFromMatrix(ms.matrix);
       }
+      if (restored) setCurrentMatrix(ms.matrix); // 直接引用存档矩阵，省去重扫（与贴图结果一致）
       if (window.__MDEBUG) console.log('[AMS] after paint restored =', restored);
       if (!restored) {
         // 无颜色矩阵（极旧 v1 存档 / 不兼容版本）：复位到干净复原态（几何 + 颜色均回初始）
@@ -3980,6 +4173,8 @@ window.addEventListener('resize', () => {
       fitCamera(true); // 保持当前视角朝向做屏幕适应（无存档相机时保持默认朝向）
       updateRecordBar();
       checkSolved();
+      // 固化完整实时状态进缓存（切回该配置时直接换挂，无需重建/重贴）
+      cacheCurrentMode();
       // 重新落盘一次（避免嵌套 saveSoon 在恢复中途被 setOrder 包装触发时写到半成品）
       saveSoon();
       return true;
@@ -4042,11 +4237,12 @@ window.addEventListener('resize', () => {
       if (window.__MDEBUG) console.log('[setMode] ->', m, 'current MODE', MODE);
       saveState(); // 保存当前模式进度（此时内存仍是当前模式）
       var r = _sm.apply(this, arguments);
-      // 载入目标模式已存档的状态（若有），否则保持重建后的复原态
+      // 载入目标模式已存档的状态（若有），否则保持重建后的复原态。
+      // 命中缓存时（lastBuildWasCached）整套状态已由 attachEntry 恢复，跳过 applyModeState 重贴。
       try {
         var c = safeGet();
-        if (window.__MDEBUG) console.log('[setMode] saved c.modes keys', c && c.modes ? Object.keys(c.modes) : 'none', 'c.modes[' + m + ']?', !!(c && c.modes && c.modes[m]));
-        if (c && c.v === 2 && c.modes && c.modes[m]) applyModeState(c.modes[m]);
+        if (window.__MDEBUG) console.log('[setMode] saved c.modes keys', c && c.modes ? Object.keys(c.modes) : 'none', 'c.modes[' + m + ']?', !!(c && c.modes && c.modes[m]), 'cached?', lastBuildWasCached);
+        if (!lastBuildWasCached && c && c.v === 2 && c.modes && c.modes[m]) applyModeState(c.modes[m]);
       } catch (e) {}
       // 记录最后活跃模式并落盘
       try {
@@ -4120,6 +4316,10 @@ window.addEventListener('resize', () => {
       // 落一份干净默认状态（主备两次落盘防止 race）
       try { saveSoon(); } catch (e) {}
       setTimeout(function () { try { saveState(); } catch (e) {} }, 400);
+
+      // 兜底：清除存档会摘除当前几何并置空 activeSig。若当前配置未被上面的阶数切换重建
+      // （金字塔无阶数控件、或当前阶数本就是默认值未触发 setOrder），此处重建为复原态，避免场景空白。
+      if (!activeSig) { try { buildPuzzle(); fitCamera(); } catch (e) {} }
       toast('已清除存档，已恢复到当前模式的默认 3 阶复原状态');
     });
   }
