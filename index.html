@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.15" name="app-version">
+<meta content="1.2.16" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1621,7 +1621,8 @@ function cubeColorMatrix() {
       n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
       const fi = cubeFaceIndex(n);
       if (fi < 0) continue;
-      const cell = cubeCellOf(fi, c.userData.coords.x, c.userData.coords.y, c.userData.coords.z);
+      const co = c.position.clone().multiplyScalar(2); // 逻辑坐标 = 2*position，与建块一致，避免依赖已不维护的 coords
+      const cell = cubeCellOf(fi, co.x, co.y, co.z);
       M[fi][cell] = ch.userData.color;
     }
   }
@@ -1692,7 +1693,6 @@ function cubeReader(matrix) {
     const p = placed.Pc;
     it.c.position.set(p.x / 2, p.y / 2, p.z / 2); // 立方体：世界坐标 = 对称坐标 / 2
     it.c.quaternion.copy(placed.q);
-    it.c.userData.coords.set(p.x, p.y, p.z);
   }
 }
 
@@ -1821,9 +1821,6 @@ function megaReader(matrix) {
     for (const x of assign) used.add(key(x[0], x[1]));
     const q = placed.clone();
     c.quaternion.copy(q);
-    c.userData.center.copy(c.userData.initialCenter).applyQuaternion(q);
-    c.userData.coords.copy(c.userData.initialCoords).applyQuaternion(q).normalize();
-    c.userData.slabs = megaSlabOf(c.userData.center);
   }
   return true;
 }
@@ -1858,9 +1855,6 @@ function pyraReader(matrix) {
     for (const x of assign) used.add(key(x[0], x[1]));
     const q = placed.clone();
     c.quaternion.copy(q);
-    c.userData.center.copy(c.userData.initialCenter).applyQuaternion(q);
-    c.userData.coords.copy(c.userData.initialCoords).applyQuaternion(q).normalize();
-    c.userData.slabs = pyraSlabOf(c.userData.center);
   }
   return true;
 }
@@ -2472,8 +2466,8 @@ function pyraDetermine(nF, drag3D, p) {
   vPlus.addScaledVector(nF, -vPlus.dot(nF));                   // 该轴正转时边中点处的面内速度
   const sign = drag3D.dot(vPlus) >= 0 ? 1 : -1;                // 让旋转沿手指方向（锚定边中点→各层一致）
   let layerCoord = 1;
-  if (startCubie && startCubie.userData.slabs) {
-    const k = startCubie.userData.slabs[bestVi];
+  if (startCubie) {
+    const k = slabsNow(startCubie)[bestVi];
     if (k >= 1) layerCoord = k;
   }
   const valid = drag3D.length() > PYRA_DRAG_THRESHOLD;
@@ -2566,6 +2560,18 @@ function buildPuzzle() {
 }
 // 当前模式下的单步转角
 function turnAngle() { return MODE === 'mega' ? MEGA_TURN : MODE === 'pyra' ? PYRA_TURN : Math.PI / 2; }
+// 层归属不再作为「状态」显式维护：每次转动/判定时当场由块当前位姿推出。
+//   - 立方体：块的 group.position 即格点世界坐标，对称逻辑坐标 = 2*position（与建块 worldOf 一致）。
+//   - 五魔方/金字塔：块的 group.position 恒为原点（几何都在 group 内），
+//     体心 = 建块初始体心 initialCenter 经当前 quaternion 旋转（等价于原「center.applyMatrix4」）。
+// 这样 finishRotation/waitRotate 不再更新 coords/slabs/center，转动逻辑与朝向/位姿解耦。
+function cubeCoordsNow(c) { return c.position.clone().multiplyScalar(2); }
+function centerNow(c) { return c.userData.initialCenter.clone().applyQuaternion(c.quaternion); }
+function slabsNow(c) {
+  if (MODE === 'mega') return megaSlabOf(centerNow(c));
+  if (MODE === 'pyra') return pyraSlabOf(centerNow(c));
+  return null;
+}
 // 选中参与本次转动的块：立方体按切片坐标，五魔方按面法线的点积阈值
 function selectMoved(axis, layerCoord) {
   const out = [];
@@ -2583,12 +2589,15 @@ function selectMoved(axis, layerCoord) {
       // ★ 带符号层号：axis 若指向某轴对跖端（d<0），sign=-1，
       //   否则会恒选正端层 → 抓一面却转对跖面的 bug。金字塔轴恒正向，sign=+1 无影响。
       //   灰块也要随层一起转（PYRA 同样），这里不能排除。
-      for (const c of cubies) if (c.userData.slabs[ai] === sign * m) out.push(c);
+      // 层号当场由 initialCenter·quaternion（=centerNow）推出，无需维护 slabs。
+      for (const c of cubies) if (slabsNow(c)[ai] === sign * m) out.push(c);
       return out;
     }
-    for (const c of cubies) if (c.userData.coords.dot(axis) > dotThr) out.push(c);
+    for (const c of cubies) if (cubeCoordsNow(c).dot(axis) > dotThr) out.push(c);
   } else {
-    for (const c of cubies) if (Math.round(c.userData.coords.dot(axis)) === layerCoord) out.push(c);
+    // 立方体：逻辑坐标 = 2*position，round 消除浮点漂移；与建块对称坐标同空间
+    const lc = Math.round(layerCoord);
+    for (const c of cubies) if (Math.round(2 * c.position.dot(axis)) === lc) out.push(c);
   }
   return out;
 }
@@ -2636,11 +2645,11 @@ function megaDetermine(nF, drag3D, p) {
   const inLayer = (i) => {
     if (!startCubie) return true;
     const fa = MEGA_FACE_AXIS[i];
-    if (fa && startCubie.userData.slabs) {
-      const k = startCubie.userData.slabs[fa.ai];
+    if (fa) {
+      const k = slabsNow(startCubie)[fa.ai];
       return k * fa.sign > 0;
     }
-    return startCubie.userData.coords.dot(MEGA_NORMALS[i]) > MEGA_LAYER_DOT;
+    return cubeCoordsNow(startCubie).dot(MEGA_NORMALS[i]) > MEGA_LAYER_DOT;
   };
   const startLayers = [];
   for (let i = 0; i < MEGA_NORMALS.length; i++) if (inLayer(i)) startLayers.push(i);
@@ -2670,8 +2679,8 @@ function megaDetermine(nF, drag3D, p) {
   // 转哪一层：取抓取块在转轴上的 slab 深度（1 = 最外层，K = 最靠内的外层）。
   // 抓取块位于该轴中央(k=0)时不属于任何层，退化为最外层。
   let layerCoord = 1;
-  if (startCubie && startCubie.userData.slabs && MEGA_FACE_AXIS[bestG]) {
-    const k = startCubie.userData.slabs[MEGA_FACE_AXIS[bestG].ai];
+  if (startCubie && MEGA_FACE_AXIS[bestG]) {
+    const k = slabsNow(startCubie)[MEGA_FACE_AXIS[bestG].ai];
     if (k !== 0) layerCoord = Math.abs(k);
   }
   const center = MEGA_FACE_CENTER[bestG];
@@ -2781,7 +2790,7 @@ function cubeDetermine(faceNormal, drag3D, dx, dy, p) {
     chosen = bComp >= sComp ? best : second;
   }
   const sign = chosen.s >= 0 ? -1 : 1;
-  const layerCoord = Math.round(dragState.startHit.cubie.userData.coords.dot(chosen.cand));
+  const layerCoord = Math.round(2 * dragState.startHit.cubie.position.dot(chosen.cand));
   return { candidates: scored, chosen, sign, layerCoord, valid: true };
 }
 function renderVizCube(det, drag3D, p) {
@@ -3161,7 +3170,8 @@ function moveTable() {
   for (let ai = 0; ai < nAxes; ai++) {
     const set = new Set();
     for (const c of cubies) {
-      const layer = (MODE === 'cube') ? Math.round(c.userData.coords.getComponent(ai)) : c.userData.slabs[ai];
+      // 层取值集合在转动下不变，直接读 initial（coords/slabs 不再随时间更新）
+      const layer = (MODE === 'cube') ? Math.round(c.userData.initialCoords.getComponent(ai)) : c.userData.initialSlabs[ai];
       set.add(layer);
     }
     perAxis.push([...set].sort((a, b) => a - b));
@@ -3387,22 +3397,11 @@ function startLayerRotation(axis, layerCoord, sign, record = true) {
 
 function finishRotation() {
   const axis = anim.axis;
-  const rot = new THREE.Matrix4().makeRotationAxis(axis, anim.target);
+  const qEnd = new THREE.Quaternion().setFromAxisAngle(axis, anim.target);
   for (const m of anim.moved) {
-    // 最终位置/朝向直接算好，并刷新逻辑坐标
+    // 最终位置/朝向直接算好；层归属不再维护，由 selectMoved 当场推出
     m.c.position.copy(m.pos0).applyAxisAngle(axis, anim.target);
-    const q = new THREE.Quaternion().setFromAxisAngle(axis, anim.target);
-    m.c.quaternion.copy(m.quat0).premultiply(q);
-    m.c.userData.coords.applyMatrix4(rot);
-    if (MODE === 'mega') {
-      m.c.userData.coords.normalize();
-      m.c.userData.center.applyMatrix4(rot);              // 体心同步旋转 → 重算各轴 slab
-      m.c.userData.slabs = megaSlabOf(m.c.userData.center);
-    } else if (MODE === 'pyra') {
-      m.c.userData.coords.normalize();
-      m.c.userData.center.applyMatrix4(rot);
-      m.c.userData.slabs = pyraSlabOf(m.c.userData.center);
-    } else m.c.userData.coords.round();
+    m.c.quaternion.copy(m.quat0).premultiply(qEnd);
   }
   isRotating = false;
   anim = null;
@@ -3479,11 +3478,6 @@ document.getElementById('scramble').addEventListener('click', () => {
   for (const c of cubies) {
     c.position.copy(c.userData.initialPos);
     c.quaternion.copy(c.userData.initialQuat);
-    c.userData.coords.copy(c.userData.initialCoords);
-    if (c.userData.initialCenter) {
-      c.userData.center.copy(c.userData.initialCenter);
-      c.userData.slabs = c.userData.initialSlabs.slice();
-    }
   }
   history.length = 0;
   scrambleMoves.length = 0;
@@ -3523,18 +3517,7 @@ function waitRotate(axis, layer, sign, cb) {
   const moved = selectMoved(axis, layer);
   const rot = new THREE.Matrix4().makeRotationAxis(axis, sign * turnAngle());
   for (const c of moved) {
-    c.applyMatrix4(rot);
-    c.userData.coords.applyMatrix4(rot);
-    // 五魔方槽位是单位向量只能归一化；立方体是整数格点，取整消除漂移
-    if (MODE === 'mega') {
-      c.userData.coords.normalize();
-      c.userData.center.applyMatrix4(rot);
-      c.userData.slabs = megaSlabOf(c.userData.center);
-    } else if (MODE === 'pyra') {
-      c.userData.coords.normalize();
-      c.userData.center.applyMatrix4(rot);
-      c.userData.slabs = pyraSlabOf(c.userData.center);
-    } else c.userData.coords.round();
+    c.applyMatrix4(rot);   // 旋转 group 的 position+quaternion；层归属由 selectMoved 当场推出，不再维护 coords/slabs
   }
   if (cb) setTimeout(cb, 30);
 }
@@ -3545,11 +3528,6 @@ document.getElementById('reset').addEventListener('click', () => {
   for (const c of cubies) {
     c.position.copy(c.userData.initialPos);
     c.quaternion.copy(c.userData.initialQuat);
-    c.userData.coords.copy(c.userData.initialCoords);
-    if (c.userData.initialCenter) {
-      c.userData.center.copy(c.userData.initialCenter);
-      c.userData.slabs = c.userData.initialSlabs.slice();
-    }
   }
   history.length = 0;
   scrambleMoves.length = 0;
@@ -3861,11 +3839,6 @@ window.addEventListener('resize', () => {
           var cc = cubies[ci];
           cc.position.copy(cc.userData.initialPos);
           cc.quaternion.copy(cc.userData.initialQuat);
-          cc.userData.coords.copy(cc.userData.initialCoords);
-          if (cc.userData.initialCenter) {
-            cc.userData.center.copy(cc.userData.initialCenter);
-            cc.userData.slabs = cc.userData.initialSlabs.slice();
-          }
         }
         try {
           for (var r2 = 0; r2 < codes.length; r2++) {
