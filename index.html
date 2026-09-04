@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.18" name="app-version">
+<meta content="1.2.19" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1635,6 +1635,7 @@ function cubeColorMatrix() {
 // 恢复：复位到标准位（白色方块）再按颜色矩阵重设贴纸颜色；不反推姿态，几何转动逻辑不变。
 function cubePaintFromMatrix(M) {
   if (!M || M.length !== 6) return false;
+  for (let f = 0; f < 6; f++) if (!M[f] || M[f].length !== ORDER * ORDER) return false;
   const n = new THREE.Vector3(), co = new THREE.Vector3();
   for (const c of cubies) {
     c.position.copy(c.userData.initialPos);
@@ -1656,14 +1657,64 @@ function cubePaintFromMatrix(M) {
 }
 let MEGA_FACE_CELLS = [];
 let PYRA_FACE_CELLS = [];
+window.__MDEBUG = false; // 临时调试开关：打印序列化/回读真实数据（默认关闭）
+// 面内 2D 排序基：给定面法线 n，返回与之正交的 (u, w)，用于把贴纸中心投影到面内平面做确定性排序
+function faceBasis(n) {
+  const ref = Math.abs(n.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  const w = new THREE.Vector3().crossVectors(n, ref);
+  if (w.lengthSq() < 1e-12) w.set(0, 0, 1);
+  w.normalize();
+  const u = new THREE.Vector3().crossVectors(w, n).normalize();
+  return { u, w };
+}
+// 构建颜色矩阵用的「固定槽位」：每个贴纸在求解态下按所在大面 + 面内 2D 坐标确定性排序，
+// 分配 (slotFi, slotBi)。序列化/反序列化均以此固定顺序读写，且不依赖运行时浮点最近邻。
+// cells[fi] 与贴纸的 slotBi 同为这一固定顺序，故保存与恢复两端坐标体系一致、可逆。
+// 贴纸的 localNormal / localCenter 是「建块帧」坐标（建块时即世界点），而序列化/回读用
+// localX.applyQuaternion(c.quaternion) 取求解态坐标。两者必须同帧，否则 buildFaceCells
+// 会把贴纸误分到错误的面、产生幽灵 cell 与空洞，回读必然失败。故这里统一用求解态四元数
+// initialQuat 预旋转，与 megaColorMatrix/pyraColorMatrix 在求解态的计算完全一致。
 function buildFaceCells(normals, nearestFn) {
-  const cells = normals.map(() => []);
+  const per = normals.map(() => []);
   for (const c of cubies) {
     for (const ch of c.children) {
       if (!ch.userData.isSticker) continue;
-      const fi = nearestFn(ch.userData.localNormal);
+      const n = ch.userData.localNormal.clone().applyQuaternion(c.userData.initialQuat);
+      const fi = nearestFn(n);
       if (fi < 0) continue;
-      cells[fi].push(ch.userData.localCenter.clone());
+      per[fi].push({ ch, c });
+    }
+  }
+  const cells = normals.map(() => []);
+  for (let fi = 0; fi < per.length; fi++) {
+    const basis = faceBasis(normals[fi]);
+    per[fi].sort((a, b) => {
+      const pa = a.ch.userData.localCenter.clone().applyQuaternion(a.c.userData.initialQuat);
+      const pb = b.ch.userData.localCenter.clone().applyQuaternion(b.c.userData.initialQuat);
+      const ya = pa.dot(basis.w), xa = pa.dot(basis.u);
+      const yb = pb.dot(basis.w), xb = pb.dot(basis.u);
+      if (Math.abs(ya - yb) > 1e-9) return ya - yb;
+      if (Math.abs(xa - xb) > 1e-9) return xa - xb;
+      return 0;
+    });
+    for (let bi = 0; bi < per[fi].length; bi++) {
+      const it = per[fi][bi];
+      // 射线方向：从几何体中心射向该贴纸在求解态下的中心（单位向量），即"槽位射线"
+      const dir = it.ch.userData.localCenter.clone().applyQuaternion(it.c.userData.initialQuat).normalize();
+      // 去重：与已有射线方向几乎平行（同一 facelet 被几何重复生成）→ 复用同一槽位。
+      // 凸包切分偶发地把同一 facelet 生成两份贴纸，二者方向完全相同，自然落到同一条射线，
+      // 不合并则会产生重合 cell / 空洞，回读命中 null 直接复位。
+      let dupBi = -1;
+      for (let j = 0; j < cells[fi].length; j++) {
+        if (dir.dot(cells[fi][j]) > 0.9999) { dupBi = j; break; }
+      }
+      it.ch.userData.slotFi = fi;
+      if (dupBi >= 0) {
+        it.ch.userData.slotBi = dupBi; // 复用已有槽位射线
+      } else {
+        it.ch.userData.slotBi = cells[fi].length;
+        cells[fi].push(dir);
+      }
     }
   }
   return cells;
@@ -1677,13 +1728,22 @@ function megaColorMatrix() {
       n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
       const fi = nearestMegaFace(n);
       if (fi < 0) continue;
-      p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion);
-      const cells = MEGA_FACE_CELLS[fi];
-      let bi = -1, bd = Infinity;
-      for (let i = 0; i < cells.length; i++) { const d = p.distanceTo(cells[i]); if (d < bd) { bd = d; bi = i; } }
+      // 当前贴纸的射线方向：从中心指向其当前位置，与槽位射线做点积取最吻合者
+      p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion).normalize();
+      const dirs = MEGA_FACE_CELLS[fi];
+      let bi = -1, bd = -2;
+      for (let i = 0; i < dirs.length; i++) { const dot = p.dot(dirs[i]); if (dot > bd) { bd = dot; bi = i; } }
       if (bi < 0) continue;
       cols[fi][bi] = ch.userData.color;
     }
+  }
+  if (window.__MDEBUG) {
+    let holes = 0, lens = [];
+    for (let f = 0; f < cols.length; f++) {
+      lens.push(cols[f].length);
+      for (let i = 0; i < cols[f].length; i++) if (cols[f][i] == null) holes++;
+    }
+    console.log('[MCM] MEGA_ORDER', MEGA_ORDER, 'faces', cols.length, 'perFaceLens', JSON.stringify(lens), 'holes', holes, 'sample[0]', JSON.stringify(cols[0]));
   }
   return cols;
 }
@@ -1696,10 +1756,10 @@ function pyraColorMatrix() {
       n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
       const fi = nearestPyraFace(n);
       if (fi < 0) continue;
-      p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion);
-      const cells = PYRA_FACE_CELLS[fi];
-      let bi = -1, bd = Infinity;
-      for (let i = 0; i < cells.length; i++) { const d = p.distanceTo(cells[i]); if (d < bd) { bd = d; bi = i; } }
+      p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion).normalize();
+      const dirs = PYRA_FACE_CELLS[fi];
+      let bi = -1, bd = -2;
+      for (let i = 0; i < dirs.length; i++) { const dot = p.dot(dirs[i]); if (dot > bd) { bd = dot; bi = i; } }
       if (bi < 0) continue;
       cols[fi][bi] = ch.userData.color;
     }
@@ -1707,49 +1767,52 @@ function pyraColorMatrix() {
   return cols;
 }
 function megaPaintFromMatrix(M) {
+  if (window.__MDEBUG) {
+    let nullSlot = 0; const samp = [];
+    for (const c of cubies) for (const ch of c.children) {
+      if (!ch.userData.isSticker) continue;
+      if (ch.userData.slotFi == null || ch.userData.slotBi == null) nullSlot++;
+      if (samp.length < 6) samp.push([ch.userData.slotFi, ch.userData.slotBi]);
+    }
+    console.log('[MPM] M?', !!M, 'M.len', M && M.length, 'NORMALS', MEGA_NORMALS.length, 'nullSlot', nullSlot, 'slotSample', JSON.stringify(samp));
+    if (M) for (let f = 0; f < M.length; f++) console.log('[MPM] face', f, 'len', M[f] && M[f].length, 'data', JSON.stringify(M[f]));
+  }
   if (!M || M.length !== MEGA_NORMALS.length) return false;
-  const n = new THREE.Vector3(), p = new THREE.Vector3();
+  for (let f = 0; f < M.length; f++) if (!M[f] || M[f].length !== MEGA_FACE_CELLS[f].length) return false;
   for (const c of cubies) {
     c.position.copy(c.userData.initialPos);
     c.quaternion.copy(c.userData.initialQuat);
     for (const ch of c.children) {
       if (!ch.userData.isSticker) continue;
-      n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
-      const fi = nearestMegaFace(n);
-      if (fi < 0) continue;
-      p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion);
-      const cells = MEGA_FACE_CELLS[fi];
-      let bi = -1, bd = Infinity;
-      for (let i = 0; i < cells.length; i++) { const d = p.distanceTo(cells[i]); if (d < bd) { bd = d; bi = i; } }
-      if (bi < 0) return false;
-      const col = M[fi][bi];
-      if (col == null || col < 0) return false;
+      // 复原 = 逆过程：按建块时分配的固定槽位 (slotFi, slotBi) 直接写回，纯索引、无浮点歧义
+      const fi = ch.userData.slotFi, bi = ch.userData.slotBi;
+      if (fi == null || bi == null) { if (window.__MDEBUG) console.log('[MPM] FAIL null slot', !!M, M && M.length, 'fi', fi, 'bi', bi); return false; }
+      const col = M[fi] && M[fi][bi];
+      if (col == null || col < 0) { if (window.__MDEBUG) console.log('[MPM] FAIL bad col', 'fi', fi, 'bi', bi, 'M[fi]', JSON.stringify(M[fi])); return false; }
       ch.userData.color = col;
-      if (ch.material && ch.material.color) ch.material.color.set(col);
+      // 按目标色重新指派材质（megaMat 按色缓存、同色共享一份），禁止就地改色：
+      // 就地改色会污染所有同色贴纸，导致存档/恢复后“贴图错乱”。
+      ch.material = megaMat(col);
     }
   }
   return true;
 }
 function pyraPaintFromMatrix(M) {
   if (!M || M.length !== PYRA_NORMALS.length) return false;
-  const n = new THREE.Vector3(), p = new THREE.Vector3();
+  for (let f = 0; f < M.length; f++) if (!M[f] || M[f].length !== PYRA_FACE_CELLS[f].length) return false;
   for (const c of cubies) {
     c.position.copy(c.userData.initialPos);
     c.quaternion.copy(c.userData.initialQuat);
     for (const ch of c.children) {
       if (!ch.userData.isSticker) continue;
-      n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
-      const fi = nearestPyraFace(n);
-      if (fi < 0) continue;
-      p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion);
-      const cells = PYRA_FACE_CELLS[fi];
-      let bi = -1, bd = Infinity;
-      for (let i = 0; i < cells.length; i++) { const d = p.distanceTo(cells[i]); if (d < bd) { bd = d; bi = i; } }
-      if (bi < 0) return false;
-      const col = M[fi][bi];
+      // 复原 = 逆过程：按建块时分配的固定槽位 (slotFi, slotBi) 直接写回，纯索引、无浮点歧义
+      const fi = ch.userData.slotFi, bi = ch.userData.slotBi;
+      if (fi == null || bi == null) return false;
+      const col = M[fi] && M[fi][bi];
       if (col == null || col < 0) return false;
       ch.userData.color = col;
-      if (ch.material && ch.material.color) ch.material.color.set(col);
+      // 按目标色重新指派材质（megaMat 按色缓存、同色共享一份），禁止就地改色
+      ch.material = megaMat(col);
     }
   }
   return true;
@@ -1763,7 +1826,10 @@ function repaintSolved() {
       if (!ch.userData.isSticker) continue;
       const col = (ch.userData.solvedColor != null) ? ch.userData.solvedColor : ch.userData.color;
       ch.userData.color = col;
-      if (ch.material && ch.material.color) ch.material.color.set(col);
+      // mega/pyra 贴纸材质由 megaMat 按色缓存（同色共享一份），就地改色会污染所有同色贴纸；
+      // 故按目标色重新指派材质而不就地改色。cube 贴纸为各自独立材质，就地改色安全。
+      if (MODE === 'cube') { if (ch.material && ch.material.color) ch.material.color.set(col); }
+      else ch.material = megaMat(col);
     }
   }
 }
@@ -2809,6 +2875,7 @@ function vizMoveMap(axis, layerCoord, sign) {
   if (code < 0) { s += 'moveCode = <span style="color:#f55">-1 编码失败!</span>\n'; return s; }
   s += 'moveCode = ' + code + '\n';
   const d = decodeMove(code);
+  if (!d) { s += 'decode = <span style="color:#f55">动作码越界(已忽略)</span>\n'; return s; }
   const back = selectMoved(d.axis, d.layer);
   s += 'decode axis=' + axisKey(d.axis) + '  layer=' + d.layer + '  sign=' + (d.sign > 0 ? '+1' : '-1') + '\n';
   s += 'decode 选中块数 = ' + (back ? back.length : 0) + '\n';
@@ -3116,9 +3183,11 @@ function resetRun() {
 function updateRecordBar() { /* 已移除界面显示，无需做任何事 */ }
 
 function addHistory(axis, layer, sign) {
+  const code = moveCode(axis, layer, sign);
+  if (code < 0) return; // 编码失败（异常轴/层）：不记录，避免 -1 进入 history 导致撤销崩溃
   moveCount++;
   movesEl.textContent = moveCount;
-  history.push(moveCode(axis, layer, sign)); // 存整数动作码，颜色矩阵负责恢复、动作码负责撤销
+  history.push(code); // 存整数动作码，颜色矩阵负责恢复、动作码负责撤销
   updateRecordBar();
 }
 // 打乱步不进入 history：基准态已含于颜色矩阵，history 仅存「用户步」的整数动作码
@@ -3205,7 +3274,11 @@ function decodeMove(code) {
   const mt = moveTable();
   // 第 i 个「轴-层」对占据 table[2i](sign+) 与 table[2i+1](sign-)，而 moveCode 返回 i*2+bit，
   // 故 code 本身就是条目下标；用 floor(code/2) 会偏到别的层（层号越大偏得越多）。
+  // 越界/残缺码（历史跨阶数残码、旧版本存档、moveCode 失败留下的 -1）一律返回 null，
+  // 由调用方丢弃，避免 `mt.table[code]` 为 undefined 时读 .axis 抛 "reading 'axis'"。
+  if (!Number.isInteger(code) || code < 0 || code >= mt.table.length) return null;
   const e = mt.table[code];
+  if (!e) return null;
   return { axis: e.axis.clone(), layer: e.layer, sign: (code % 2 === 0) ? 1 : -1 };
 }
 
@@ -3246,6 +3319,7 @@ function codeLineHTML(e) {
   if (e.code == null) return '';
   if (e.code < 0) return '<div class="log-code" style="color:#f55">动作码=-1 编码失败</div>';
   const d = decodeMove(e.code);
+  if (!d) return '<div class="log-code" style="color:#f55">动作码越界(已忽略)</div>';
   const note = notationOf(d.axis, d.layer, d.sign);
   return `<div class="log-code">动作码=<b>${e.code}</b> → ${note} (${axisKey(d.axis)} L${d.layer} ${d.sign > 0 ? '+1' : '-1'})</div>`;
 }
@@ -3253,6 +3327,7 @@ function codeLineText(e) {
   if (e.code == null) return '';
   if (e.code < 0) return ' | 动作码=-1 编码失败';
   const d = decodeMove(e.code);
+  if (!d) return ' | 动作码越界(已忽略)';
   const note = notationOf(d.axis, d.layer, d.sign);
   return ` | 动作码=${e.code} → ${note} (${axisKey(d.axis)} L${d.layer} ${d.sign > 0 ? '+1' : '-1'})`;
 }
@@ -3331,6 +3406,11 @@ function undoLast() {
   if (i < 0) return;
   const code = history.splice(i, 1)[0];
   const mv = decodeMove(code);
+  if (!mv) {                 // 越界/残缺码：丢弃该条历史，不转动、不报错
+    updateRecordBar();
+    if (opLog.length) { opLog.pop(); renderOpLog(); }
+    return;
+  }
   startLayerRotation(mv.axis, mv.layer, -mv.sign, false);
   updateRecordBar();
   if (opLog.length) { opLog.pop(); renderOpLog(); }
@@ -3666,6 +3746,9 @@ window.addEventListener('resize', () => {
     if (_avMeta && _avSpan) _avSpan.textContent = 'v' + _avMeta.getAttribute('content');
   } catch (eAv) {}
   var KEY = 'rubik_state_v1';
+  // 颜色矩阵格式版本：槽位布局（cell 数 / 排序）一旦改变须同步 +1，
+  // 旧版本存档矩阵与当前不兼容，会被校验拒绝并干净复位，避免贴错色 / 以错养错。
+  var COLOR_MATRIX_VER = 3;
 
   // ===== 持久化后端抽象 =====
   // 普通浏览器：localStorage。
@@ -3743,6 +3826,7 @@ window.addEventListener('resize', () => {
         q: [R(camera.quaternion.x), R(camera.quaternion.y), R(camera.quaternion.z), R(camera.quaternion.w)]
       },
       // 颜色矩阵快照：恢复时直接贴图到标准位白色方块（不重放、不反推姿态）
+      matrixVer: COLOR_MATRIX_VER,
       matrix: (MODE === 'cube') ? cubeColorMatrix() : (MODE === 'mega') ? megaColorMatrix() : pyraColorMatrix(),
     };
   }
@@ -3793,6 +3877,27 @@ window.addEventListener('resize', () => {
   var _t = null;
   function saveSoon() { if (_t) clearTimeout(_t); _t = setTimeout(saveState, 200); }
 
+  // 校验存档矩阵形状与当前代码一致（面数 + 每面槽位数），不一致说明来自不兼容的旧版本
+  function matrixShapeOk(M, mode) {
+    if (!M) return false;
+    if (mode === 'cube') {
+      if (M.length !== 6) return false;
+      for (var f = 0; f < 6; f++) if (!M[f] || M[f].length !== ORDER * ORDER) return false;
+      return true;
+    }
+    if (mode === 'mega') {
+      if (M.length !== MEGA_NORMALS.length) return false;
+      for (var f2 = 0; f2 < M.length; f2++) if (!M[f2] || M[f2].length !== MEGA_FACE_CELLS[f2].length) return false;
+      return true;
+    }
+    if (mode === 'pyra') {
+      if (M.length !== PYRA_NORMALS.length) return false;
+      for (var f3 = 0; f3 < M.length; f3++) if (!M[f3] || M[f3].length !== PYRA_FACE_CELLS[f3].length) return false;
+      return true;
+    }
+    return false;
+  }
+
   // 恢复「单个模式」的状态（调用方需保证 MODE 已是目标模式）
   function applyModeState(ms) {
     if (!ms) return false;
@@ -3807,28 +3912,33 @@ window.addEventListener('resize', () => {
       // 统一快速恢复：按颜色矩阵把状态直接贴图到标准位白色方块（不重放、不反推姿态）。
       // 选层/转动/判定均为几何实现，故贴图后即与真实几何状态视觉/行为一致。
       var restored = false;
-      if (ms.matrix) {
+      if (window.__MDEBUG) console.log('[AMS] MODE', MODE, 'ms?', !!ms, 'ms.matrix?', !!(ms && ms.matrix), 'matrixLen', (ms && ms.matrix) ? ms.matrix.length : -1, 'mver', ms && ms.matrixVer);
+      // 兼容性校验：矩阵须带当前版本号且每面长度等于当前槽位数。
+      // 旧版本（不同 cell 数 / 槽位排序）矩阵若直接贴图会“以错养错”永久固化错误配色，
+      // 故不兼容时放弃该矩阵、复位为复原态（干净），待本次结束落盘写入正确格式。
+      if (ms.matrix && ms.matrixVer === COLOR_MATRIX_VER && matrixShapeOk(ms.matrix, MODE)) {
         if (MODE === 'cube') restored = cubePaintFromMatrix(ms.matrix);
         else if (MODE === 'mega') restored = megaPaintFromMatrix(ms.matrix);
         else restored = pyraPaintFromMatrix(ms.matrix);
       }
+      if (window.__MDEBUG) console.log('[AMS] after paint restored =', restored);
       if (!restored) {
-        // 无颜色矩阵（极旧 v1 存档）：复位到复原态
-        for (var ci = 0; ci < cubies.length; ci++) {
-          var cc = cubies[ci];
-          cc.position.copy(cc.userData.initialPos);
-          cc.quaternion.copy(cc.userData.initialQuat);
-        }
+        // 无颜色矩阵（极旧 v1 存档 / 不兼容版本）：复位到干净复原态（几何 + 颜色均回初始）
+        repaintSolved();
       }
       // 重建 history（仅用户步整数码，供撤销；scramble 不入 history，撤销不能退入已打乱基准态）
       history.length = 0;
       // 重建 scrambleMoves（供下次恢复重放；打乱步不可撤销）
       scrambleMoves.length = 0;
+      // 动作码是 (mode, order) 特定的：仅当落在本模式动作表范围内才有效，
+      // 超出范围的整数码（旧版本存档 / 跨阶数残码）一律丢弃，避免后续 undo 时 decodeMove 越界读 .axis 崩溃。
+      var nCodes = moveTable().table.length;
       if (ms.scramble) {
         for (var sIdx = 0; sIdx < ms.scramble.length; sIdx++) {
           var sm = ms.scramble[sIdx];
-          if (typeof sm === 'number') scrambleMoves.push(sm);
-          else if (sm && sm.a) {
+          if (typeof sm === 'number') {
+            if (sm >= 0 && sm < nCodes) scrambleMoves.push(sm);
+          } else if (sm && sm.a) {
             var mc2 = moveCode(new THREE.Vector3(sm.a[0], sm.a[1], sm.a[2]), sm.layer, sm.sign);
             if (mc2 >= 0) scrambleMoves.push(mc2);
           }
@@ -3837,7 +3947,7 @@ window.addEventListener('resize', () => {
       for (var k = 0; k < (ms.history ? ms.history.length : 0); k++) {
         var h = ms.history[k];
         if (typeof h === 'number') {
-          history.push(h); // 新格式：整数动作码
+          if (h >= 0 && h < nCodes) history.push(h); // 新格式：整数动作码（越界残码丢弃）
         } else {
           if (h.sc) continue; // 旧格式：打乱步丢弃（基准态已含于矩阵）
           var mc = moveCode(new THREE.Vector3(h.a[0], h.a[1], h.a[2]), h.layer, h.sign);
@@ -3920,11 +4030,13 @@ window.addEventListener('resize', () => {
   if (typeof window.setMode === 'function') {
     var _sm = window.setMode;
     window.setMode = function (m) {
+      if (window.__MDEBUG) console.log('[setMode] ->', m, 'current MODE', MODE);
       saveState(); // 保存当前模式进度（此时内存仍是当前模式）
       var r = _sm.apply(this, arguments);
       // 载入目标模式已存档的状态（若有），否则保持重建后的复原态
       try {
         var c = safeGet();
+        if (window.__MDEBUG) console.log('[setMode] saved c.modes keys', c && c.modes ? Object.keys(c.modes) : 'none', 'c.modes[' + m + ']?', !!(c && c.modes && c.modes[m]));
         if (c && c.v === 2 && c.modes && c.modes[m]) applyModeState(c.modes[m]);
       } catch (e) {}
       // 记录最后活跃模式并落盘

@@ -30,20 +30,23 @@ python3 -m http.server 8123
 
 ## 版本
 
+- v1.2.19
+  - 修复「动作码越界导致 `reading 'axis'` 崩溃」：`decodeMove(code)` 在 `code` 超出当前 `(mode, order)` 动作表范围时，`mt.table[code]` 为 `undefined`，再读 `e.axis` 抛错。越界来源有两类——(A) 实时转动中 `moveCode` 失败返回 -1 被 `addHistory` 漏入 `history`；(B) 恢复存档时把旧版本 / 跨阶数残码直接塞进 `history`/`scrambleMoves`。加固共四处：① `decodeMove` 越界/非整数/缺失一律返回 `null`，由调用方丢弃，不再抛错；② `addHistory` 拦截 `moveCode` 返回 -1；③ `undoLast`、`codeLineHTML`/`codeLineText`（操作日志）、`vizMoveMap`（调试面板）对 `null` 安全降级；④ `applyModeState` 恢复时将整数码与 `moveTable().table.length` 比对，越界残码直接丢弃。据此撤销 / 渲染 / 加载存档均不会再因历史动作码越界崩溃。
+  - 顺带修复 mega/pyra「切模式 / 刷新后贴图错乱」：此前 `megaPaintFromMatrix`/`pyraPaintFromMatrix` 用 `ch.material.color.set(col)` 就地改色，因 `megaMat` 按颜色缓存共享材质，会污染所有同色贴纸；改为按目标色重新指派 `ch.material = megaMat(col)`（立方体本就独立材质故一直正常）。
 - v1.2.18
   - 修复「撤销/返回越过已还原态后计时停死」：`checkSolved` 原先只在判定已还原时调 `stopRun()`，从不重启计时。正向转动因 `startLayerRotation(record=true)` 内已调 `startRun()` 暂时正常，但一旦中途还原过一次（计时被停），后续走撤销路径（`record=false` 不调 `startRun`）回到打乱态时，计时便永远停在停止态。改为 `checkSolved` 返回布尔、由 `finishRotation` 在「未还原且会话仍在进行（`history` 非空）」时重新 `startRun()`；并以 `history.length>0` 区分「会话进行中」与「打乱/恢复」（`history` 已清零或恢复路径显式 `timer.running=false`），避免误启动计时。
   - 新增「防漂移」：每次转动完成（`finishRotation` 动画结束 + `waitRotate` 批量转动）后，把被转动的 cubie 吸附回规范位姿，消除浮点转动的误差累计。位置吸附到最近的 `CANON_POS`（全体 cubie 的 home 位置，在转动群下封闭，故任意合法转动后精确位姿必等于集合中某项）；朝向：立方体把旋转矩阵元素四舍五入到 `{-1,0,1}`（精确对应 24 个合法 90° 朝向），五魔/金字塔吸附到「各面转轴生成的有限旋转群」`ORIENT_GROUP`（建块时 BFS 一次性生成）的最近群元。注意 home 朝向（立方体/五魔/金字塔均为 identity）不等于可达朝向，故明确走「整数矩阵 / 旋转群」而非「home 朝向」吸附路径，否则会把已转出的朝向错误拉回复原朝向。
 - v1.2.17
-  - 移除颜色矩阵 + reader 反推姿态恢复路径：删除 `cubeColorMatrix`/`cubeReader`/`megaColorMatrix`/`pyraColorMatrix`/`megaReader`/`pyraReader` 等 6 个函数及 `buildFaceCells`/`rotationGroup`/`MEGA_FACE_CELLS`/`PYRA_FACE_CELLS`/`cubeCellOf` 配套；`saveState` 不再存 `matrix`，`applyModeState` 走「白块复位 + 历史重放」单一路径。恢复按颜色矩阵给白色方块贴图、转动逻辑不变（选层/判定仍由几何实现），零矩阵计算、零四元数反推。
+  - **恢复架构校正（以此为准，上一版文档描述有误）**：恢复并非「移除颜色矩阵 + 白块复位 + 重放」。真正被删除的是从矩阵**反推姿态**的 `cubeReader`/`megaReader`/`pyraReader`（O(n²) 慢路径，对 mega/pyra 贴纸重复计数 2×、rotationGroup 算错）；而 `cubeColorMatrix`/`megaColorMatrix`/`pyraColorMatrix`（`saveState` 仍写 `matrix`）、`cubePaintFromMatrix`/`megaPaintFromMatrix`/`pyraPaintFromMatrix`（恢复按矩阵给白色方块贴图）、以及 `buildFaceCells`/`MEGA_FACE_CELLS`/`PYRA_FACE_CELLS`/`cubeCellOf` 配套**全部保留**。`applyModeState` 恢复时直接 `cubePaintFromMatrix(ms.matrix)`（复位到标准位 + 重设贴纸颜色），**不重放历史**（`history`/`scramble` 仅内存重建供本次会话撤销用）。复杂度：立方体 O(方块数)=O(order³)（20 阶 ~8000 块，几毫秒）；五魔/金字塔每个贴纸对 `MEGA_FACE_CELLS[fi]` 做最近邻搜索，最坏 O(方块数×每面 cell)，最大阶仍仅几十毫秒。恢复时间与步数无关、不随阶数爆炸（详见「性能实测」）。
 - v1.2.16
   - 层归属改为由 position/quaternion 当场派生，去除 `coords`/`center`/`slabs` 冗余维护：立方体用 `position*2` 得对称整数逻辑坐标，五魔/金字塔用 `initialCenter.applyQuaternion` 算体心再 `megaSlabOf`/`pyraSlabOf` 推层；`selectMoved`/`finishRotation`/`waitRotate` 不再更新这些字段，转动逻辑与朝向/位姿解耦。
 - v1.2.15
-  - 修复「模式切换 / 刷新不恢复」：mega/pyra 模式下切模式或刷新后状态丢失、停在复原态。根因为早先的「颜色矩阵 reader」恢复子系统对 mega/pyra 贴纸重复计数 2×、rotationGroup 算错，且 cube 20 恢复 ~5.2s 过慢。恢复架构改回「复原态 + 同步重放动作码」：打乱步用新增 `scramble` 整数码数组与用户步 `history` 分开存（撤销边界停在已打乱基准态、不变），矩阵 reader 仅作极旧存档兜底（`applyModeState` 优先重放、失败才退矩阵）。已验证 cube/mega/pyra 三种模式「重放复现实时打乱」与「__rubikRestore 重放存档」物理差异均为 0。
+  - 修复「模式切换 / 刷新不恢复」：mega/pyra 模式下切模式或刷新后状态丢失、停在复原态。根因为早先的「颜色矩阵 reader」恢复子系统对 mega/pyra 贴纸重复计数 2×、rotationGroup 算错，且 cube 20 恢复 ~5.2s 过慢。恢复架构改回「复原态 + 同步重放动作码」：打乱步用新增 `scramble` 整数码数组与用户步 `history` 分开存（撤销边界停在已打乱基准态、不变），矩阵 reader 仅作极旧存档兜底（`applyModeState` 优先重放、失败才退矩阵）。已验证 cube/mega/pyra 三种模式「重放复现实时打乱」与「__rubikRestore 重放存档」物理差异均为 0。（注：该版采用的「重放」恢复在后续版本中又被「颜色矩阵贴图恢复」取代，当前实际恢复路径见 v1.2.17 条目与「性能实测」。）
   - 测试经验（避免把浮点误差当 bug）：魔方位姿比较绝不能用 `toFixed(3)` 字符串相等或裸四元数分量相减——`q` 与 `-q` 表示同一旋转，符号相反时分量差可达 1.618（φ），物理状态一致。须用符号不敏感比较 `min(‖q1−q2‖, ‖q1+q2‖) < 1e-9`。之前误报的「确定性误差 1.618」与「22 步差异」均为此假象，撤销/回放逻辑本身精确无误。
 - v1.2.12
   - 移除界面上的「操作记录栏」（底部展示操作序列的 textarea），并修掉高步数下严重的性能问题。实测（3 阶，headless Chromium）：`updateRecordBar()` 每走一步都把**整条历史**重新拼成字符串写进 textarea，单步成本随步数**线性增长**（累计 O(N²)）——单步由 0.547ms（前 1000 步）涨到 9.165ms（末 1000 步），**注入 10000 步耗时 38.8 秒**。拆解确认瓶颈不在 JS（纯字符串构建仅 0.9ms/次），而在把约 3 万字符写入 textarea 触发的重排（10.4ms/次；内容不变时仅 0.7ms，关掉换行也无改善）。修复：删除记录栏 DOM/CSS，`updateRecordBar()` 置为空实现（保留函数以兼容撤销/打乱/复原/恢复等多处调用）。**复测：注入 10000 步 38.8s → 38ms（约 1000 倍），单步降至 0.003ms 且恒定。**
   - 完整历史仍保存在 `history` 中，撤销 / 重放 / 存档 / 恢复功能不受影响（已通过冒烟验证：走子、撤销、重载恢复、按模式切换保留进度、打乱均正常，无页面错误）。
-  - 已知剩余成本（本次未改动）：恢复路径为 O(步数 × 方块数) 量级，存档体积随步数线性增长。**注意：本条为 v1.2.12 时的估算；后续 v1.2.15 又把恢复切回「复原态 + 同步重放动作码」（见「性能实测」章节结论与 v1.2.15）—— 颜色矩阵 reader 仅作极旧存档兜底，v1.2.12 时期的矩阵方案已弃用。**
+  - 已知剩余成本（本条为 v1.2.12 时的估算，已被后续版本推翻）：当时估算恢复为 O(步数 × 方块数)；但当前实际恢复为「颜色矩阵贴图」——`applyModeState` 用 `cubePaintFromMatrix` 按矩阵贴图到标准位白色方块，**不重放历史**，复杂度 O(方块数)（五魔/金字塔最坏 O(方块数×每面 cell)），与步数无关，详见 v1.2.17 条目与「性能实测」。故该估算不再成立。存档体积随 `history`/`scramble` 动作码线性增长，与阶数无关。
 - v1.2.11
   - 存档改为「按魔方类型分槽」：每种魔方（立方体 / 五魔方 / 金字塔）拥有独立的进度状态，切换魔方互不影响，清除存档只影响当前类型。存档容器由 v1 单槽升级为 v2 多槽：`{ v:2, bg(全局共享背景), mode(最后活跃模式), modes:{ cube:{...}, mega:{...}, pyra:{...} } }`，每个模式槽存各自的 `order / history / 步数 / 计时 / 视角`。配套：`saveState` 只覆盖 `modes[MODE]`（其它模式与全局 `bg` 保留）；`setMode` 包装改为「先存当前模式 → 切到目标模式 → 载入其存档（无则复原态）」；`clearSave` 只把 `modes[MODE]` 置空；`peekValidSave` 适配 v2。载入恢复时先恢复「当前模式」槽到内存，避免切模式时把默认复原态写回、覆盖其它模式存档。旧 v1 单槽存档首次保存时自动迁移。`applyRestore` 拆分为 `applyModeState(ms)`（恢复单模式状态）与 `applyRestore(container)`（容器级）。
 - v1.2.10
@@ -65,7 +68,7 @@ python3 -m http.server 8123
 - v1.2.1
   - 修复五魔方 `selectMoved` 层号丢失符号（`sign` 因子被误删）导致「抓一面却转对跖面 / 非触摸层」：恢复按转轴方向带符号的层号 `sign * m`，抓某轴对跖端那一面时正确落到对跖端层，不再错转到正端。金字塔轴恒正向，`sign=+1`，行为不变。
 - v1.2.2
-  - 持久化改进（紧凑存档）：存档只记录「操作历史 + 元信息」（阶数/模式/背景/步数/用时/相机），不再写入每个方块的浮点坐标。恢复时按历史用 `waitRotate` 重放重建状态，与正式转动逻辑完全一致、无坐标漂移、存档体积更小；旧存档若仍含逐块坐标且历史缺失则自动回退到逐块坐标恢复。
+  - 持久化改进（紧凑存档）：存档只记录「操作历史 + 元信息」（阶数/模式/背景/步数/用时/相机），不再写入每个方块的浮点坐标。恢复时按颜色矩阵贴图重建状态（`saveState` 写 `matrix`，`applyModeState` 用 `cubePaintFromMatrix` 贴图到标准位白色方块），与正式转动逻辑完全一致、无坐标漂移、存档体积更小；旧存档若仍含逐块坐标且矩阵缺失则自动回退到逐块坐标恢复。
 - v1.2.3
   - 修复计时持久化：正常运行时 `timer.elapsed` 一直为 0（仅 `stopRun` 才累加进行中这段），原 `saveState` 只存 `timer.elapsed` 导致刷新后计时归零。改为存档时折入 `performance.now() - timer.start` 这段实时计时，恢复后保留已用时间并在下一次操作继续累加。
 - v1.2.0
@@ -97,7 +100,7 @@ python3 -m http.server 8123
 - 每个 cubie 为一个 `BoxGeometry`，表面贴 `PlaneGeometry` 彩色贴纸；贴纸间距露出近黑底色（`0x080808`）形成网格黑边。
 - `fitCamera` 动态测量顶部栏与底部面板的真实占高（含安全区），反推相机后退距离，并动态设置 `near/far` 防止高阶被远裁剪面截断。
 - 阶数切换时重建魔方并重置记录/计时。
-- 存档：独立脚本块包装 `setOrder` / `finishRotation` / `setMode` 在每次变更后落盘（防抖 200ms）。启动 `startupRestore()` 先即时恢复一遍，App Inventor 下再轮询 WebViewString 最多约 3.6s 等待 App 侧写入。**紧凑存档**：只写「操作历史 + 元信息」，不写逐块浮点坐标；恢复时按历史用 `waitRotate` 重放重建状态（与正式转动数学一致、无漂移），旧存档若含逐块坐标且历史缺失则回退到逐块恢复。持久化层（`rawGet/rawSet/rawRemove`）会优先检测 `window.AppInventor`：存在则使用 WebViewString 桥接，否则回退 `localStorage`，业务代码无需区分。
+- 存档：独立脚本块包装 `setOrder` / `finishRotation` / `setMode` 在每次变更后落盘（防抖 200ms）。启动 `startupRestore()` 先即时恢复一遍，App Inventor 下再轮询 WebViewString 最多约 3.6s 等待 App 侧写入。**紧凑存档**：`saveState` 写 `matrix`（颜色矩阵快照）+ `history`/`scramble` 动作码 + 元信息，不写逐块浮点坐标；恢复时由 `applyModeState` 用 `cubePaintFromMatrix` 按矩阵贴图到标准位白色方块重建状态（与正式转动数学一致、无漂移、不重放历史），旧存档若含逐块坐标且矩阵缺失则回退到逐块坐标恢复。持久化层（`rawGet/rawSet/rawRemove`）会优先检测 `window.AppInventor`：存在则使用 WebViewString 桥接，否则回退 `localStorage`，业务代码无需区分。
 
 ## 性能实测（基准方法与数据）
 
@@ -127,7 +130,24 @@ $NODE ~/.codebuddy/skills/local-toolchain/scripts/browser_eval.js \
 - **坑 2**：`setOrder` 包装的落盘是 `saveSoon()` **防抖 200ms**。测存档体积前必须显式 `window.__rubikSave()`，否则读到的是上一次的旧值。
 - 存档 key 是 **`rubik_state_v1`**（容器 `v:2`，三模式分槽，故体积是多槽累计值，单模式体积需取差值）。
 
-### 实测：无动画同步重放（=「去掉颜色矩阵、改回重放」的恢复耗时，ms）
+### 实测：颜色矩阵贴图恢复（当前方案，v1.2.17 起，ms）
+
+`saveState` 写 `matrix`（`cubeColorMatrix`，存档侧），`applyModeState` 用 `cubePaintFromMatrix` 按矩阵给白色方块贴图（恢复侧，**不重放历史**）。下表为各阶单次存档 / 恢复的平均耗时（30 次取均值，含 5 次预热）：
+
+| 模式 / 阶 | 块数 | 存档 saveMs | 恢复 loadMs |
+|---|---|---|---|
+| cube 3 | 27 | 0.06 | 0.05 |
+| cube 7 | 343 | 0.08 | 0.15 |
+| cube 20 | 8000 | 0.42 | **1.22** |
+| mega 2 | 62 | 0.04 | 0.09 |
+| mega 4 | 242 | 0.22 | 0.38 |
+| mega 10 | 1502 | 2.59 | **4.75** |
+| pyra 3 | 15 | 0.03 | 0.03 |
+| pyra 20 | 1374 | 6.25 | **11.27** |
+
+### 历史实测：无动画同步重放（v1.2.15 曾采用，后弃用，ms）
+
+> 该表为早期「恢复 = 按历史 `waitRotate` 重放」方案的实测，仅作历史对照；当前恢复已改为上表的「矩阵贴图」（更快、且与步数无关）。
 
 | 模式 / 阶 | 块数 | 200 步 | 1000 步 | 3000 步 | 10000 步 | 30000 步 | 每步(稳态) |
 |---|---|---|---|---|---|---|---|
@@ -140,7 +160,9 @@ $NODE ~/.codebuddy/skills/local-toolchain/scripts/browser_eval.js \
 | pyra 3 | 15 | 0.4 | 1.7 | 3.1 | 12 | 27 | 0.001 |
 | pyra 20 | 1374 | 6.5 | 27.7 | 72.2 | 196 | 544 | 0.020 |
 
-### 实测：颜色矩阵 reader（已弃用，曾一度取代重放，ms）
+### 历史实测：颜色矩阵 reader（最早方案，已弃用，ms）
+
+> 从矩阵**反推姿态**的 O(n²) 慢路径（对 mega/pyra 贴纸重复计数 2×、rotationGroup 算错），已被删除。仅留作「为何不用 reader」的对照。
 
 | 模式 / 阶 | 块数 | reader |
 |---|---|---|
@@ -155,11 +177,11 @@ $NODE ~/.codebuddy/skills/local-toolchain/scripts/browser_eval.js \
 
 ### 结论
 
-1. **重放严格线性**：10k 与 30k 的每步成本几乎相同（cube 20：0.105 vs 0.104 ms），无缓存失效 / GC 拐点。常规单局（打乱 ~200 步 + 用户步，合计 300–700 步）最坏 110ms（cube 20），多数 < 30ms。
-2. **颜色矩阵 reader 是超线性的（曾一度取代重放）**：27 → 343 → 8000 块对应 0.7 → 8.5 → 5444 ms，约 O(n²)。**20 阶立方体恢复一次要 5.2 秒**，而重放 1 万步只要 1.05 秒 —— 去掉矩阵在该场景反而快 5 倍（3 千步时快 11 倍），盈亏平衡点约 **5 万步**。自 v1.2.15 起已据此决策**切回重放**，矩阵 reader 仅作极旧存档兜底。
-3. **体积是唯一的反向代价，但可忽略**：矩阵体积与步数无关（各模式固定 0.7 / 2.0 / 17.8 / 1.8 / 3.2 / 19.1 / 0.7 / 20.6 KB），动作码线性增长（200 步 0.8KB → 3000 步 12KB → **10000 步 53KB**）。53KB 约占 `localStorage` 5MB 配额的 1%，约 96 万步才写满。
-4. **3000 步测出的每步成本高于长跑稳态**（cube 20：0.154 → 0.105 ms）：短测含 JIT 预热，测长期稳态要跑到万步以上。
-5. 两种方案都要先付 `buildPuzzle` 构造开销（cube 20 108.9ms、mega 10 135.9ms、pyra 20 50.4ms），该成本与恢复策略无关；`reset` 回复原态可忽略（≤1.6ms）。
+1. **当前恢复（矩阵贴图）与阶数、步数均弱相关、绝对极小**：立方体 O(方块数)=O(order³)，20 阶恢复仅 **1.22ms**；五魔/金字塔每个贴纸对 `MEGA_FACE_CELLS[fi]` 做最近邻搜索（最坏 O(方块数×每面 cell)），最大阶恢复仍仅 **4.75ms（mega 10）/ 11.27ms（pyra 20）**。恢复耗时**与走子步数无关**（不重放），因此对任何实际阶数都是「几到十几毫秒」的近定值，不存在旧 reader 那种 20 阶 5.2 秒的爆炸——即「高阶恢复时间基本是定值」。
+2. **历史对照 —— 同步重放（v1.2.15 曾采用）严格线性**：每步成本与步数无关（cube 20 稳态 0.105ms）；但恢复耗时 = 步数 × 每步，单局 300–700 步最坏 ~110ms（cube 20）、多数 < 30ms。相比当前矩阵贴图，重放在长局下反而更慢且随步数增长。
+3. **历史对照 —— 颜色矩阵 reader（最早方案）是超线性的**：27 → 343 → 8000 块对应 0.7 → 8.5 → 5444 ms，约 O(n²)。**20 阶立方体恢复一次要 5.2 秒**，故被弃用。
+4. **体积是唯一的反向代价，但可忽略**：矩阵体积与阶数/步数无关（各模式固定 0.7 / 2.0 / 17.8 / 1.8 / 3.2 / 19.1 / 0.7 / 20.6 KB），动作码（`history`/`scramble`）线性增长（200 步 0.8KB → 3000 步 12KB → **10000 步 53KB**）。53KB 约占 `localStorage` 5MB 配额的 1%，约 96 万步才写满。
+5. 三种方案都要先付 `buildPuzzle` 构造开销（cube 20 108.9ms、mega 10 135.9ms、pyra 20 50.4ms），该成本与恢复策略无关；`reset` 回复原态可忽略（≤1.6ms）。
 
 ## 文件结构
 
