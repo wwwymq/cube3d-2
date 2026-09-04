@@ -88,7 +88,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 · 工程说明</h1>
-  <span class="ver">app-version 1.2.18</span>
+  <span class="ver">app-version 1.2.19</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、三种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -402,6 +402,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">15. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>1.2.19</code></td><td>修复「动作码越界导致 <code>reading 'axis'</code> 崩溃」：<code>decodeMove(code)</code> 取 <code>mt.table[code]</code> 后读 <code>e.axis</code>，当 code 越界（<code>mt.table[code]</code> 为 undefined）即抛错。越界来源两类——(A) 实时转动 <code>moveCode</code> 失败返回 -1 被 <code>addHistory</code> 漏入 history；(B) 恢复存档时把旧版本/跨阶数残码直接塞进 history/scrambleMoves 未校验。加固四处：① <code>decodeMove</code> 越界/非整数/缺失返回 <code>null</code>，调用方安全降级不抛错；② <code>addHistory</code> 拦截 moveCode 返回 -1；③ <code>undoLast</code>、操作日志 <code>codeLineHTML/codeLineText</code>、viz 面板对 <code>null</code> 降级；④ <code>applyModeState</code> 恢复时按 <code>moveTable().table.length</code> 丢弃越界残码。另修复 mega/pyra 切模式/刷新后「贴图错乱」：<code>megaPaintFromMatrix/pyraPaintFromMatrix</code> 原用 <code>ch.material.color.set(col)</code> 就地改色，因 <code>megaMat/pyraMat</code> 按颜色缓存共享材质而污染所有同色贴纸；改用按目标色重新指派 <code>ch.material = megaMat(col)</code>（含 <code>repaintSolved</code>），立方体每片独立材质故一直正常。</td></tr>
     <tr><td><code>1.2.18</code></td><td>修复「撤销/返回越过已还原态后计时停死」：<code>checkSolved</code> 原只在已还原时 <code>stopRun()</code>，撤销路径（<code>record=false</code>）不调 <code>startRun</code>，回到打乱态后计时永不重启。改为 <code>checkSolved</code> 返回布尔、<code>finishRotation</code> 在「未还原且会话进行中（<code>history</code> 非空）」时重新 <code>startRun()</code>。新增「防漂移」：每次转动完成把 cubie 吸附回规范位姿（位置吸附到最近 <code>CANON_POS</code>，朝向立方体四舍五入旋转矩阵到 {-1,0,1}、五魔/金字塔吸附到转轴旋转群 <code>ORIENT_GROUP</code> 最近群元），消除浮点转动误差累计；注意 home 朝向均为 identity，吸附走「整数矩阵/旋转群」而非 home 朝向。</td></tr>
     <tr><td><code>1.2.17</code></td><td>移除颜色矩阵 + reader 反推姿态恢复路径：删除 <code>cubeColorMatrix</code>/<code>cubeReader</code>/<code>megaColorMatrix</code>/<code>pyraColorMatrix</code>/<code>megaReader</code>/<code>pyraReader</code> 等 6 函数及 <code>buildFaceCells</code>/<code>rotationGroup</code>/<code>MEGA_FACE_CELLS</code>/<code>PYRA_FACE_CELLS</code>/<code>cubeCellOf</code> 配套；<code>applyModeState</code> 统一走「白块复位 + 历史重放」，零矩阵计算、零四元数反推。</td></tr>
     <tr><td><code>1.2.16</code></td><td>层归属改为由 position/quaternion 当场派生，去除 <code>coords</code>/<code>center</code>/<code>slabs</code> 冗余维护：立方体 <code>position*2</code> 得对称整数逻辑坐标，五魔/金字塔 <code>initialCenter.applyQuaternion</code> 算体心再 <code>megaSlabOf</code>/<code>pyraSlabOf</code> 推层；<code>selectMoved</code>/<code>finishRotation</code>/<code>waitRotate</code> 不再更新这些字段，转动逻辑与朝向/位姿解耦。</td></tr>
