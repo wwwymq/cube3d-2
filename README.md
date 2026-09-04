@@ -30,6 +30,13 @@ python3 -m http.server 8123
 
 ## 版本
 
+- v1.2.18
+  - 修复「撤销/返回越过已还原态后计时停死」：`checkSolved` 原先只在判定已还原时调 `stopRun()`，从不重启计时。正向转动因 `startLayerRotation(record=true)` 内已调 `startRun()` 暂时正常，但一旦中途还原过一次（计时被停），后续走撤销路径（`record=false` 不调 `startRun`）回到打乱态时，计时便永远停在停止态。改为 `checkSolved` 返回布尔、由 `finishRotation` 在「未还原且会话仍在进行（`history` 非空）」时重新 `startRun()`；并以 `history.length>0` 区分「会话进行中」与「打乱/恢复」（`history` 已清零或恢复路径显式 `timer.running=false`），避免误启动计时。
+  - 新增「防漂移」：每次转动完成（`finishRotation` 动画结束 + `waitRotate` 批量转动）后，把被转动的 cubie 吸附回规范位姿，消除浮点转动的误差累计。位置吸附到最近的 `CANON_POS`（全体 cubie 的 home 位置，在转动群下封闭，故任意合法转动后精确位姿必等于集合中某项）；朝向：立方体把旋转矩阵元素四舍五入到 `{-1,0,1}`（精确对应 24 个合法 90° 朝向），五魔/金字塔吸附到「各面转轴生成的有限旋转群」`ORIENT_GROUP`（建块时 BFS 一次性生成）的最近群元。注意 home 朝向（立方体/五魔/金字塔均为 identity）不等于可达朝向，故明确走「整数矩阵 / 旋转群」而非「home 朝向」吸附路径，否则会把已转出的朝向错误拉回复原朝向。
+- v1.2.17
+  - 移除颜色矩阵 + reader 反推姿态恢复路径：删除 `cubeColorMatrix`/`cubeReader`/`megaColorMatrix`/`pyraColorMatrix`/`megaReader`/`pyraReader` 等 6 个函数及 `buildFaceCells`/`rotationGroup`/`MEGA_FACE_CELLS`/`PYRA_FACE_CELLS`/`cubeCellOf` 配套；`saveState` 不再存 `matrix`，`applyModeState` 走「白块复位 + 历史重放」单一路径。恢复按颜色矩阵给白色方块贴图、转动逻辑不变（选层/判定仍由几何实现），零矩阵计算、零四元数反推。
+- v1.2.16
+  - 层归属改为由 position/quaternion 当场派生，去除 `coords`/`center`/`slabs` 冗余维护：立方体用 `position*2` 得对称整数逻辑坐标，五魔/金字塔用 `initialCenter.applyQuaternion` 算体心再 `megaSlabOf`/`pyraSlabOf` 推层；`selectMoved`/`finishRotation`/`waitRotate` 不再更新这些字段，转动逻辑与朝向/位姿解耦。
 - v1.2.15
   - 修复「模式切换 / 刷新不恢复」：mega/pyra 模式下切模式或刷新后状态丢失、停在复原态。根因为早先的「颜色矩阵 reader」恢复子系统对 mega/pyra 贴纸重复计数 2×、rotationGroup 算错，且 cube 20 恢复 ~5.2s 过慢。恢复架构改回「复原态 + 同步重放动作码」：打乱步用新增 `scramble` 整数码数组与用户步 `history` 分开存（撤销边界停在已打乱基准态、不变），矩阵 reader 仅作极旧存档兜底（`applyModeState` 优先重放、失败才退矩阵）。已验证 cube/mega/pyra 三种模式「重放复现实时打乱」与「__rubikRestore 重放存档」物理差异均为 0。
   - 测试经验（避免把浮点误差当 bug）：魔方位姿比较绝不能用 `toFixed(3)` 字符串相等或裸四元数分量相减——`q` 与 `-q` 表示同一旋转，符号相反时分量差可达 1.618（φ），物理状态一致。须用符号不敏感比较 `min(‖q1−q2‖, ‖q1+q2‖) < 1e-9`。之前误报的「确定性误差 1.618」与「22 步差异」均为此假象，撤销/回放逻辑本身精确无误。

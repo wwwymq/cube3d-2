@@ -88,7 +88,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 · 工程说明</h1>
-  <span class="ver">app-version 1.2.12</span>
+  <span class="ver">app-version 1.2.18</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、三种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -402,6 +402,9 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">15. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>1.2.18</code></td><td>修复「撤销/返回越过已还原态后计时停死」：<code>checkSolved</code> 原只在已还原时 <code>stopRun()</code>，撤销路径（<code>record=false</code>）不调 <code>startRun</code>，回到打乱态后计时永不重启。改为 <code>checkSolved</code> 返回布尔、<code>finishRotation</code> 在「未还原且会话进行中（<code>history</code> 非空）」时重新 <code>startRun()</code>。新增「防漂移」：每次转动完成把 cubie 吸附回规范位姿（位置吸附到最近 <code>CANON_POS</code>，朝向立方体四舍五入旋转矩阵到 {-1,0,1}、五魔/金字塔吸附到转轴旋转群 <code>ORIENT_GROUP</code> 最近群元），消除浮点转动误差累计；注意 home 朝向均为 identity，吸附走「整数矩阵/旋转群」而非 home 朝向。</td></tr>
+    <tr><td><code>1.2.17</code></td><td>移除颜色矩阵 + reader 反推姿态恢复路径：删除 <code>cubeColorMatrix</code>/<code>cubeReader</code>/<code>megaColorMatrix</code>/<code>pyraColorMatrix</code>/<code>megaReader</code>/<code>pyraReader</code> 等 6 函数及 <code>buildFaceCells</code>/<code>rotationGroup</code>/<code>MEGA_FACE_CELLS</code>/<code>PYRA_FACE_CELLS</code>/<code>cubeCellOf</code> 配套；<code>applyModeState</code> 统一走「白块复位 + 历史重放」，零矩阵计算、零四元数反推。</td></tr>
+    <tr><td><code>1.2.16</code></td><td>层归属改为由 position/quaternion 当场派生，去除 <code>coords</code>/<code>center</code>/<code>slabs</code> 冗余维护：立方体 <code>position*2</code> 得对称整数逻辑坐标，五魔/金字塔 <code>initialCenter.applyQuaternion</code> 算体心再 <code>megaSlabOf</code>/<code>pyraSlabOf</code> 推层；<code>selectMoved</code>/<code>finishRotation</code>/<code>waitRotate</code> 不再更新这些字段，转动逻辑与朝向/位姿解耦。</td></tr>
     <tr><td><code>1.2.15</code></td><td>恢复架构切回「复原态 + 同步重放动作码」修复 mega/pyra 模式切换/刷新不恢复：打乱步新增 <code>scramble</code> 整数码数组与 <code>history</code> 分存（撤销边界停在已打乱基准态、不变），矩阵 reader 仅作极旧存档兜底。记录测试经验：四元数 ± 等价（<code>q</code>/<code>-q</code> 同旋转，分量差可达 1.618=φ），状态比较须符号不敏感 <code>min(‖q1−q2‖,‖q1+q2‖)&lt;1e-9</code>，否则会把等效态误报成 bug。</td></tr>
     <tr><td><code>1.2.12</code></td><td>移除界面「操作记录栏」，根治高步数 O(N²) 性能问题（万步注入 38.8s→38ms）；<code>updateRecordBar</code> 置空实现，撤销/打乱/复原/恢复调用链不变。</td></tr>
     <tr><td><code>1.2.11</code></td><td>持久化改为按魔方类型分槽（v2 容器：cube/mega/pyra 各自独立进度）；切换模式互不影响、清除存档只影响当前类型；旧 v1 单槽格式读取时自动迁移为 v2。</td></tr>
