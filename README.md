@@ -30,6 +30,8 @@ python3 -m http.server 8123
 
 ## 版本
 
+- v1.2.23
+  - **修复「模式切换时视角被重置」回归**：v1.2.22 引入常驻缓存后，`setMode` 命中缓存（跳过 `applyModeState`）时其无条件调用的 `fitCamera()` 会把相机朝向重置回默认 `CAMERA_DIR`，导致切换模式视角跳回默认。改为 `fitCamera(true)`：保留当前视角朝向、仅按新模式尺寸重算观察距离（**适应屏幕，不重置视角**），与 v1.2.22 之前（由 `applyModeState` 的 `fitCamera(true)` 保留朝向）的行为一致。显式「重置视角」按钮与「清除存档」仍按预期重置朝向，未改动。
 - v1.2.22
   - **三种魔方对象常驻内存、模式切换瞬时无卡顿**：`buildPuzzle()` 引入按「模式 + 阶数 + 配色」签名的缓存层（`modeBuilds`）。首次访问某配置才 `new` 几何并涂色、由 `applyModeState` 按存档恢复；再次切回直接 `detachActiveObjects` + `attachEntry` 换挂几何并恢复全套易失全局变量（阶数/配色全局、`_matrix` 颜色矩阵、`history`/`scrambleMoves` 历史步、步数、计时、外壳），**跳过重建与重贴**，消除切模式掉帧。
   - **修复「旧缓存复活」类回归（清除存档 / 阶数变化 / 配色切换）**：缓存引入后，曾访问过的高阶或旧配色会把清除前的打乱态留存内存，导致「清除存档后加阶数」「切回旧阶数/旧配色」时命中旧缓存、显出已清除的进度。新增 `clearPuzzleCacheForMode(mode)` 在 `clearSave()`、`setOrder()`、`schemeSwitch()` 三处均作废该模式名下全部阶数/配色缓存，使同模式内的任意配置变化都重建为全新复原态；跨模式切换（cube/mega/pyra）仍保留各自进度、瞬时常驻（由 `setMode` 的 `snapshotActiveMode` 负责，未改动）。

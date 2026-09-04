@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.22" name="app-version">
+<meta content="1.2.23" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -2629,7 +2629,8 @@ function snapToCanon(c) {
 }
 
 // ---------- 已构建魔方的常驻缓存（切模式/阶数/配色时直接换挂，跳过重建与重贴存档） ----------
-// 每个「模式 + 阶数 + 配色」配置对应一个完整实时状态条目，常驻内存：切走前固化进度，切回直接换挂。
+// 每个模式只保留「当前阶数/配色」的一份完整状态条目：切走前固化进度，切回直接换挂。
+// 缓存键含「模式 + 阶数 + 配色」，但写入时由 cacheOnlyOnePerMode 强制每模式仅留当前配置一份，不会堆积多份。
 const modeBuilds = Object.create(null); // sig -> 条目
 let activeSig = null;        // 当前挂在场景里的配置签名
 let liveAttached = false;    // activeSig 对应的对象是否已加入场景
@@ -2730,6 +2731,7 @@ function saveEntryState(e) {
 function cacheCurrentMode() {
   const sig = puzzleSig();
   const e = modeBuilds[sig] || (modeBuilds[sig] = { sig });
+  cacheOnlyOnePerMode(sig); // 每模式仅保留当前配置的一份缓存（删除同模式其它阶数/配色）
   saveEntryState(e);
   activeSig = sig; liveAttached = true;
 }
@@ -2747,6 +2749,16 @@ function clearPuzzleCacheForMode(mode) {
     detachActiveObjects(); // 摘除当前在场几何，强制下次重建
     activeSig = null;
     liveAttached = false;
+  }
+}
+
+// 强制「每个模式只保留当前配置（阶数/配色）的一份缓存」：登记 sig 前删除同模式下的其它条目，
+// 避免同模式多份缓存堆积占用内存。这样即便切换点漏调 clearPuzzleCacheForMode，写入时也能保证不变量。
+function cacheOnlyOnePerMode(sig) {
+  const idx = sig.indexOf(':');
+  const mode = idx >= 0 ? sig.slice(0, idx) : sig;
+  for (const k in modeBuilds) {
+    if (k !== sig && k.indexOf(mode + ':') === 0) delete modeBuilds[k];
   }
 }
 
@@ -2778,6 +2790,7 @@ function buildPuzzle() {
   rebuildMatrix(); // 构建后刷新内存颜色矩阵（与新建 cubies / 当前 MODE 一致）
   // 登记进缓存（几何 + 模式全局变量；颜色矩阵/历史由 applyModeState 末尾的 cacheCurrentMode 补全）
   const e = modeBuilds[sig] || (modeBuilds[sig] = { sig });
+  cacheOnlyOnePerMode(sig); // 每模式仅保留当前配置的一份缓存（删除同模式其它阶数/配色）
   saveEntryObjects(e);
   activeSig = sig; liveAttached = true;
   lastBuildWasCached = false;
@@ -3901,7 +3914,8 @@ function setMode(mode) {
   snapshotActiveMode(); // 固化当前模式进度并暂停计时器（须在改写 MODE 前）
   MODE = mode;
   buildPuzzle();
-  fitCamera();
+  fitCamera(true); // 保留当前视角朝向，仅按新模式尺寸重算观察距离（适应屏幕，不重置视角）
+
   if (!lastBuildWasCached) {
     // 首次访问该配置：清空进度，由 setMode 包装按存档重贴
     history.length = 0;

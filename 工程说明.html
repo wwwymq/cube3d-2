@@ -88,7 +88,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 · 工程说明</h1>
-  <span class="ver">app-version 1.2.22</span>
+  <span class="ver">app-version 1.2.23</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、三种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -402,6 +402,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">15. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>1.2.23</code></td><td><strong>修复「模式切换时视角被重置」回归</strong>：v1.2.22 引入常驻缓存后，<code>setMode</code> 命中缓存（跳过 <code>applyModeState</code>）时，其无条件调用的 <code>fitCamera()</code> 会把相机朝向重置回默认 <code>CAMERA_DIR</code>，导致切换模式视角跳回默认。改为 <code>fitCamera(true)</code>：保留当前视角朝向、仅按新模式尺寸重算观察距离（适应屏幕），与 v1.2.22 之前（由 <code>applyModeState</code> 的 <code>fitCamera(true)</code> 保留朝向）的行为一致。显式「重置视角」按钮与「清除存档」仍按预期重置朝向，未改动。</td></tr>
     <tr><td><code>1.2.22</code></td><td><strong>三种魔方对象常驻内存、模式切换瞬时无卡顿</strong>：<code>buildPuzzle()</code> 引入按「模式 + 阶数 + 配色」签名的缓存层（<code>modeBuilds</code>）。首次访问某配置才 <code>new</code> 几何并涂色、由 <code>applyModeState</code> 按存档恢复；再次切回直接 <code>detachActiveObjects</code> + <code>attachEntry</code> 换挂几何并恢复全套易失全局变量（阶数/配色全局、<code>_matrix</code> 颜色矩阵、<code>history</code>/<code>scrambleMoves</code> 历史步、步数、计时、外壳），跳过重建与重贴，消除切模式掉帧。<strong>修复「旧缓存复活」类回归</strong>：缓存引入后，曾访问过的高阶或旧配色会把清除前的打乱态留存内存，导致「清除存档后加阶数」「切回旧阶数/旧配色」时命中旧缓存、显出已清除的进度。新增 <code>clearPuzzleCacheForMode(mode)</code> 在 <code>clearSave()</code>、<code>setOrder()</code>、<code>schemeSwitch()</code> 三处均作废该模式名下全部阶数/配色缓存，使同模式内的任意配置变化都重建为全新复原态；跨模式切换（cube/mega/pyra）仍保留各自进度、瞬时常驻（由 <code>setMode</code> 的 <code>snapshotActiveMode</code> 负责，未改动）。</td></tr>
     <tr><td><code>1.2.21</code></td><td>贴纸材质由 <code>MeshStandardMaterial</code> 改为 <strong><code>MeshLambertMaterial</code>（纯漫反射、无 specular 高光）</strong>：specular 不乘 albedo、直接往表面叠白光，会把饱和色（尤其黄/橙）冲淡成奶白，是「光照下黄/橙难区分」的真因；去高光后贴纸为真实色，辨识度恢复，灯光强度维持原始值。五魔方 <strong>6 色方案回退到原始标准色</strong>（白 <code>#f5f5f5</code> / 红 <code>#e53935</code> / 橙 <code>#ff6f00</code> / 黄 <code>#ffd600</code> / 绿 <code>#43a047</code> / 蓝 <code>#1e88e5</code>）：原以为需加大色差（v1.2.20），实测黄/橙难分主要是 specular 发灰所致，去高光后即足够，故回退——原色橙-黄 ΔE76≈59 偏低，但无高光叠加后绿通道差（黄 214 / 橙 111）得以保留，不再发灰。<strong>块间黑色缝隙消除</strong>：五魔 <code>MEGA_SHRINK</code> / 金字塔 <code>PYRA_SHRINK</code> 由 0.96 改 1.0（不收缩），块间正好贴合、与立方体一致；面内黑线仍由贴纸 <code>INSET</code> 提供（同立方体）。</td></tr>
     <tr><td><code>1.2.20</code></td><td>（⚠ 此版「6 色加大色差」的改色已在 <strong>v1.2.21 回退</strong>为原始标准色；拓扑结论仍成立）<strong>拓扑结论（重要）</strong>：五魔方 6 色的相邻关系<strong>与色序无关</strong>——枚举 5 种环色全部 120 种排列，相邻颜色对集合<strong>完全相同</strong>（6 色两两皆相邻，15 对 = C(6,2)），故旧注释所称「穷举最优色序使相近色不相邻」在此拓扑下无效，改善辨识度只能调整色值本身（v1.2.21 改为「改用无高光材质」而非改色值来提升辨识度）。</td></tr>
