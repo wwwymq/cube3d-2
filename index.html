@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.12" name="app-version">
+<meta content="1.2.15" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -169,6 +169,7 @@
   .op-log-body .log-cand { color: #9ab; margin-top: 2px; }
   .op-log-body .log-act { color: #ff9fd0; margin-top: 2px; }
   .op-log-body .log-sel { color: #5fff9a; font-weight: 700; }
+  .op-log-body .log-code { color: #ffd86b; margin-top: 2px; }
 </style>
 </head>
 <body>
@@ -1747,14 +1748,21 @@ function rotationGroup(normals) {
 // 五魔/金字塔颜色矩阵：对每个贴纸按方向找面、按中心位置找该面的 cell，写入颜色
 function megaColorMatrix() {
   const cols = MEGA_NORMALS.map(() => []);
+  const n = new THREE.Vector3(), p = new THREE.Vector3();
   for (const c of cubies) {
     for (const ch of c.children) {
       if (!ch.userData.isSticker) continue;
-      const fi = nearestMegaFace(ch.userData.localNormal);
+      // ★ 必须施加 cubie 当前朝向：localNormal / localCenter 是建块时写死的「求解态」局部值，
+      //   不施加朝向则存下来的永远是复原态矩阵 → 恢复后回到复原态，打乱态全丢。
+      //   与 megaReader 的「nl.applyQuaternion(q) / lc.applyQuaternion(q)」严格对称。
+      n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
+      const fi = nearestMegaFace(n);
       if (fi < 0) continue;
+      p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion);
       const cells = MEGA_FACE_CELLS[fi];
       let bi = -1, bd = Infinity;
-      for (let i = 0; i < cells.length; i++) { const d = ch.userData.localCenter.distanceTo(cells[i]); if (d < bd) { bd = d; bi = i; } }
+      for (let i = 0; i < cells.length; i++) { const d = p.distanceTo(cells[i]); if (d < bd) { bd = d; bi = i; } }
+      if (bi < 0) continue;
       cols[fi][bi] = ch.userData.color;
     }
   }
@@ -1762,14 +1770,19 @@ function megaColorMatrix() {
 }
 function pyraColorMatrix() {
   const cols = PYRA_NORMALS.map(() => []);
+  const n = new THREE.Vector3(), p = new THREE.Vector3();
   for (const c of cubies) {
     for (const ch of c.children) {
       if (!ch.userData.isSticker) continue;
-      const fi = nearestPyraFace(ch.userData.localNormal);
+      // ★ 同上：必须施加当前朝向（对 pyraReader 对称）
+      n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
+      const fi = nearestPyraFace(n);
       if (fi < 0) continue;
+      p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion);
       const cells = PYRA_FACE_CELLS[fi];
       let bi = -1, bd = Infinity;
-      for (let i = 0; i < cells.length; i++) { const d = ch.userData.localCenter.distanceTo(cells[i]); if (d < bd) { bd = d; bi = i; } }
+      for (let i = 0; i < cells.length; i++) { const d = p.distanceTo(cells[i]); if (d < bd) { bd = d; bi = i; } }
+      if (bi < 0) continue;
       cols[fi][bi] = ch.userData.color;
     }
   }
@@ -2497,6 +2510,7 @@ function updateVizPanelPyra(det, drag3D) {
   s += '转轴 = <span class="ax">轴' + lbl(det.bestG) + '</span>  layer=' + det.layerCoord + '  sign=' + (det.sign > 0 ? '+1' : '-1') + '\n';
   s += 'vPlus·drag(选中) = ' + det.vPlus.dot(drag3D).toFixed(2) + '\n';
   s += '判定有效 = ' + (det.valid ? '✓' : '✗') + '\n';
+  s += vizMoveMap(det.axis, det.layerCoord, det.sign);
   vizPanel.innerHTML = s;
 }
 
@@ -2706,17 +2720,20 @@ function renderViz(det, drag3D, p) {
   if (F) F.scale.setScalar(F.userData.baseScale * 1.7);
   const G = faceLabelSprites[det.bestG];
   if (G) G.scale.setScalar(G.userData.baseScale * 2.1);
-  // 白色：实际拖拽方向 drag3D
-  arrow(drag3D, p, drag3D.length(), 0xffffff, 0.06);
+  // 固定长度箭头未按 puzzle 尺寸缩放：金字塔 PYRA_SCALE(0.95) 比五魔方 MEGA_SCALE(1.5) 小，
+  // 直接用 1.3/2.2 会显得过大。用 vScale 把固定箭头长度/粗细按模式归一。
+  const vScale = (MODE === 'pyra') ? PYRA_SCALE / MEGA_SCALE : 1;
+  // 白色：实际拖拽方向 drag3D（长度本就按世界比例，仅粗细随模式缩放）
+  arrow(drag3D, p, drag3D.length(), 0xffffff, 0.06 * vScale);
   // 灰/绿：各候选邻面切向 t_i（选中为绿色且更粗）
   for (const c of det.cand) {
     const sel = (c.i === det.bestG);
-    arrow(c.t, p, 1.3, sel ? 0x5fff9a : 0x556688, sel ? 0.09 : 0.045);
+    arrow(c.t, p, 1.3 * vScale, sel ? 0x5fff9a : 0x556688, (sel ? 0.09 : 0.045) * vScale);
   }
   // 品红：选中转轴（沿 G 面法线，从面心出发）
-  arrow(det.axis, det.center, 2.2, 0xff5fb0, 0.09);
+  arrow(det.axis, det.center, 2.2 * vScale, 0xff5fb0, 0.09 * vScale);
   // 青色：抓取点正转速度 vPlus
-  arrow(det.vPlus, p, det.vPlus.length() * 1.0, 0x5fdfff, 0.06);
+  arrow(det.vPlus, p, det.vPlus.length() * 1.0, 0x5fdfff, 0.06 * vScale);
 }
 function resetFaceLabels() {
   for (const s of faceLabelSprites) if (s.userData) s.scale.setScalar(s.userData.baseScale);
@@ -2739,6 +2756,7 @@ function updateVizPanel(det, drag3D) {
   s += '转轴 G = <span class="ax">面' + lbl(det.bestG) + '(' + col(det.bestG) + ')</span>  sign = ' + (det.sign > 0 ? '+1' : '-1') + '\n';
   s += '判定有效 = ' + (det.valid ? '✓ (|s|<1)' : '✗ (|s|≥1，方向不够正交)') + '\n';
   s += 'vPlus·drag = ' + det.vPlus.dot(drag3D).toFixed(2);
+  s += vizMoveMap(det.axis, det.layerCoord, det.sign);
   vizPanel.innerHTML = s;
 }
 // 立方体模式判定（与正式转动同逻辑）：返回候选轴打分、选中轴、sign、层号
@@ -2788,7 +2806,32 @@ function updateVizPanelCube(det, drag3D) {
     s += '  <span class="' + cls + '">轴' + lbl(c.cand) + ' s=' + (c.s >= 0 ? '+' : '') + c.s.toFixed(2) + (sel ? ' ★' : '') + '</span>\n';
   }
   s += '转轴 = <span class="ax">轴' + lbl(det.chosen.cand) + '</span>  layer=' + det.layerCoord + '  sign=' + (det.sign > 0 ? '+1' : '-1') + '\n';
+  s += vizMoveMap(det.chosen.cand, det.layerCoord, det.sign);
   vizPanel.innerHTML = s;
+}
+// 调试用：实时显示「当前这一步会被记成什么 moveCode、再 decode 回来后所选层是否一致」。
+// 真正判映射对错的标准是：live 判定选中的块集合 == decode 后 selectMoved 选中的块集合。
+function vizMoveMap(axis, layerCoord, sign) {
+  const setEq = (a, b) => {
+    if (!a || !b || a.length !== b.length) return false;
+    const sa = new Set(a);
+    return b.every(c => sa.has(c));
+  };
+  const live = selectMoved(axis, layerCoord);
+  const code = moveCode(axis, layerCoord, sign);
+  let s = '\n── 记录映射(调试) ──\n';
+  s += 'live  axis=' + axisKey(axis) + '  layer=' + layerCoord + '  sign=' + (sign > 0 ? '+1' : '-1') + '\n';
+  s += 'live  选中块数 = ' + (live ? live.length : 0) + '\n';
+  if (code < 0) { s += 'moveCode = <span style="color:#f55">-1 编码失败!</span>\n'; return s; }
+  s += 'moveCode = ' + code + '\n';
+  const d = decodeMove(code);
+  const back = selectMoved(d.axis, d.layer);
+  s += 'decode axis=' + axisKey(d.axis) + '  layer=' + d.layer + '  sign=' + (d.sign > 0 ? '+1' : '-1') + '\n';
+  s += 'decode 选中块数 = ' + (back ? back.length : 0) + '\n';
+  s += setEq(live, back)
+    ? '<span style="color:#5fff9a">✓ 往返选中层一致</span>'
+    : '<span style="color:#f55">✗ 选中层不一致(映射有误)</span>\n';
+  return s;
 }
 // 拖拽中实时展示判定（两种模式共用入口）。始终计算并保存 lastDet，
 // 仅在 VIZ 开启时绘制箭头与 HUD；真正转动由 endPointer 在松开时触发。
@@ -3017,6 +3060,7 @@ const movesEl = document.getElementById('moves');
 
 let moveCount = 0;
 const history = []; // 每步 {label, t}
+const scrambleMoves = []; // 打乱步整数动作码（仅用于恢复重放，不可撤销）
 let opLog = [];     // 操作日志：每次触发的转动，含拖动 + 判定信息
 const opLogBody = document.getElementById('opLogBody');
 let timer = { running: false, start: 0, elapsed: 0, id: null };
@@ -3090,13 +3134,94 @@ function updateRecordBar() { /* 已移除界面显示，无需做任何事 */ }
 function addHistory(axis, layer, sign) {
   moveCount++;
   movesEl.textContent = moveCount;
-  const label = notationOf(axis, layer, sign);
-  history.push({ axis: axis.clone(), layer, sign, label, t: timer.elapsed + (timer.running ? performance.now() - timer.start : 0) });
+  history.push(moveCode(axis, layer, sign)); // 存整数动作码，颜色矩阵负责恢复、动作码负责撤销
   updateRecordBar();
 }
-// 打乱步骤写入 history（带 scramble 标记）：仅用于持久化重放，不计入步数、不显示在操作记录栏
+// 打乱步不进入 history：基准态已含于颜色矩阵，history 仅存「用户步」的整数动作码
+// 打乱步记录为整数动作码，供「模式切换 / 刷新」恢复时从复原态精确重放（回放 = 逆序反号，已验证精确）。
+// 与打乱时 decodeMove 得到的 (axis, layer, sign) 互逆编码，故重放必复现同一状态。
 function recordScrambleMove(axis, layer, sign) {
-  history.push({ axis: axis.clone(), layer, sign, label: notationOf(axis, layer, sign), t: 0, scramble: true });
+  const code = moveCode(axis, layer, sign);
+  if (code >= 0) scrambleMoves.push(code);
+}
+
+// ---------- 动作码：history 存整数，颜色矩阵负责恢复，动作码负责撤销 ----------
+// 动作表 = (mode, order) 的确定性函数：枚举所有可转 (axis, layer) 对并展开 ±sign。
+// code = axisLayerIndex * 2 + (sign>0 ? 0 : 1)。save/restore 两边表一致 → 完全无损、零解析、体积小。
+let MOVE_TABLE = null, MOVE_TABLE_KEY = '';
+function moveTable() {
+  const key = MODE + ':' + (MODE === 'mega' ? MEGA_ORDER : MODE === 'pyra' ? PYRA_ORDER : ORDER);
+  if (MOVE_TABLE && MOVE_TABLE_KEY === key) return MOVE_TABLE;
+  const axes = MODE === 'cube' ? null : (MODE === 'mega' ? MEGA_AXES : PYRA_AXES);
+  const axisVecs = MODE === 'cube'
+    ? [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)]
+    : axes.map(a => a.u.clone());
+  const nAxes = axisVecs.length;
+  const perAxis = [];
+  for (let ai = 0; ai < nAxes; ai++) {
+    const set = new Set();
+    for (const c of cubies) {
+      const layer = (MODE === 'cube') ? Math.round(c.userData.coords.getComponent(ai)) : c.userData.slabs[ai];
+      set.add(layer);
+    }
+    perAxis.push([...set].sort((a, b) => a - b));
+  }
+  const table = [];        // {axis, layer, sign}
+  const ali = {};          // "ai|layer" -> axisLayerIndex
+  let idx = 0;
+  for (let ai = 0; ai < nAxes; ai++) {
+    for (const layerRaw of perAxis[ai]) {
+      // cube：layer 是对称坐标(带符号)、轴恒正，原样存。
+      // mega/pyra：layer 是带符号 slab；轴按 slab 符号翻转(保留 b 端方向)，层号取绝对值。
+      // 这样 decode 出的轴方向与 det.axis 一致，selectMoved 用 dot 符号正确选端（负层号会被夹成 1，故不能传负层）。
+      const flip = (MODE !== 'cube' && layerRaw < 0) ? -1 : 1;
+      const axis = axisVecs[ai].clone().multiplyScalar(flip);
+      const layer = (MODE === 'cube') ? layerRaw : Math.abs(layerRaw);
+      ali[ai + '|' + layerRaw] = idx;   // moveCode 用带符号 slab 查表，与此键一致
+      table.push({ axis, layer, sign: 1 });
+      table.push({ axis, layer, sign: -1 });
+      idx++;
+    }
+  }
+  MOVE_TABLE = { table, ali, axisVecs };
+  MOVE_TABLE_KEY = key;
+  return MOVE_TABLE;
+}
+function axisIndexWithSign(ax) {
+  if (MODE === 'cube') {
+    const k = axisKey(ax);
+    const ai = k === '1,0,0' ? 0 : k === '0,1,0' ? 1 : 2;
+    return { ai, endSign: 1 };
+  }
+  const axes = MODE === 'mega' ? MEGA_AXES : PYRA_AXES;
+  // 与 selectMoved 一致：用 abs(dot) 判轴（转轴可能是轴对的 b 端，方向为负），并用 d 的符号还原端
+  for (let i = 0; i < axes.length; i++) {
+    const d = axes[i].u.dot(ax);
+    if (Math.abs(d) > 0.999) return { ai: i, endSign: d > 0 ? 1 : -1 };
+  }
+  return { ai: -1, endSign: 1 };
+}
+function moveCode(axis, layer, sign) {
+  const mt = moveTable();
+  let ax = axis, ly = layer, sg = sign;
+  if (MODE === 'cube') {                 // 与 startLayerRotation 一致：负轴取正，翻转 layer/sign
+    const an = axisKey(ax);
+    if (an === '-1,0,0' || an === '0,-1,0' || an === '0,0,-1') { ax = ax.clone().negate(); ly = -ly; sg = -sg; }
+  }
+  const { ai, endSign } = axisIndexWithSign(ax);
+  // cube: layer 即对称坐标（已带符号）；mega/pyra: layer 是层号(恒正)，需乘端符号还原成「带符号 slab」，
+  // 否则 b 端抓取会编码成 a 端层 → 撤销时选错层。
+  const signedLayer = (MODE === 'cube') ? ly : endSign * ly;
+  const i = mt.ali[ai + '|' + signedLayer];
+  if (i === undefined) { dbg('moveCode: unknown layer', ai, signedLayer); return -1; }
+  return i * 2 + (sg > 0 ? 0 : 1);
+}
+function decodeMove(code) {
+  const mt = moveTable();
+  // 第 i 个「轴-层」对占据 table[2i](sign+) 与 table[2i+1](sign-)，而 moveCode 返回 i*2+bit，
+  // 故 code 本身就是条目下标；用 floor(code/2) 会偏到别的层（层号越大偏得越多）。
+  const e = mt.table[code];
+  return { axis: e.axis.clone(), layer: e.layer, sign: (code % 2 === 0) ? 1 : -1 };
 }
 
 // ---------- 操作日志（拖动 + 判定信息） ----------
@@ -3112,6 +3237,7 @@ function logOperation(det, drag3D) {
     e.sign = det.sign;
     e.vplusDot = det.vPlus.dot(drag3D);
     e.notation = notationOf(det.axis, 0, det.sign);
+    e.code = moveCode(det.axis, det.layerCoord, det.sign);
   } else if (MODE === 'pyra') {
     const ai = pyraAxisIndex(det.axis);
     e.axisLabel = ai >= 0 ? PYRA_AXIS_LABEL[ai] : '?';
@@ -3119,15 +3245,31 @@ function logOperation(det, drag3D) {
     e.layerCoord = det.layerCoord;
     e.vplusDot = det.vPlus.dot(drag3D);
     e.notation = notationOf(det.axis, 0, det.sign);
+    e.code = moveCode(det.axis, det.layerCoord, det.sign);
   } else {
     e.faceNormal = dragState.faceNormal ? dragState.faceNormal.toArray() : null;
     e.notation = det.chosen ? notationOf(det.chosen.cand, det.layerCoord, det.sign) : '?';
+    e.code = det.chosen ? moveCode(det.chosen.cand, det.layerCoord, det.sign) : -1;
     e.sign = det.sign;
     e.cand = (det.candidates || []).map(c => ({ label: axisKey(c.cand), s: c.s, sel: c === det.chosen }));
     e.bestG = null; e.vplusDot = null;
   }
   opLog.push(e);
   renderOpLog();
+}
+function codeLineHTML(e) {
+  if (e.code == null) return '';
+  if (e.code < 0) return '<div class="log-code" style="color:#f55">动作码=-1 编码失败</div>';
+  const d = decodeMove(e.code);
+  const note = notationOf(d.axis, d.layer, d.sign);
+  return `<div class="log-code">动作码=<b>${e.code}</b> → ${note} (${axisKey(d.axis)} L${d.layer} ${d.sign > 0 ? '+1' : '-1'})</div>`;
+}
+function codeLineText(e) {
+  if (e.code == null) return '';
+  if (e.code < 0) return ' | 动作码=-1 编码失败';
+  const d = decodeMove(e.code);
+  const note = notationOf(d.axis, d.layer, d.sign);
+  return ` | 动作码=${e.code} → ${note} (${axisKey(d.axis)} L${d.layer} ${d.sign > 0 ? '+1' : '-1'})`;
 }
 function renderOpLog() {
   if (!opLog.length) { opLogBody.innerHTML = '<div class="log-empty">（暂无操作）</div>'; return; }
@@ -3141,12 +3283,14 @@ function renderOpLog() {
         <div class="log-h">#${e.seq} · [${t}] · F=${faceTag(e.F)} → G=${faceTag(e.bestG)} · sign=${e.sign > 0 ? '+1' : '-1'} · drag=${e.dragLen.toFixed(2)} ${e.valid ? '▸阈' + e.thr.toFixed(2) + ' ✓' : '✗未过阈'}</div>
         <div class="log-cand">候选：${cand}</div>
         <div class="log-act">转动 ${e.notation} · vPlus·drag=${e.vplusDot >= 0 ? '+' : ''}${e.vplusDot.toFixed(2)}</div>
+      ${codeLineHTML(e)}
       </div>`;
     }
     if (e.mode === 'pyra') {
       return `<div class="log-item">
         <div class="log-h">#${e.seq} · [${t}] · 转轴=${e.axisLabel} · layer=${e.layerCoord} · sign=${e.sign > 0 ? '+1' : '-1'} · drag=${e.dragLen.toFixed(2)} ${e.valid ? '✓' : '✗'}</div>
         <div class="log-act">转动 ${e.notation} · vPlus·drag=${e.vplusDot >= 0 ? '+' : ''}${e.vplusDot.toFixed(2)}</div>
+      ${codeLineHTML(e)}
       </div>`;
     }
     const cand = e.cand.map(c =>
@@ -3155,8 +3299,9 @@ function renderOpLog() {
     return `<div class="log-item">
       <div class="log-h">#${e.seq} · [${t}] · 轴${JSON.stringify(e.faceNormal)} → ${e.notation} · sign=${e.sign > 0 ? '+1' : '-1'} · drag=${e.dragLen.toFixed(2)} ${e.valid ? '✓' : '✗'}</div>
       <div class="log-cand">候选：${cand}</div>
-    </div>`;
-  }).join('');
+      ${codeLineHTML(e)}
+      </div>`;
+      }).join('');
   opLogBody.scrollTop = opLogBody.scrollHeight;
 }
 function opLogToText() {
@@ -3165,13 +3310,13 @@ function opLogToText() {
     const t = fmtTime(e.t);
     if (e.mode === 'mega') {
       const cand = e.cand.map(c => faceTag(c.i) + (c.s >= 0 ? '+' : '') + c.s.toFixed(2) + (c.sel ? '★' : '')).join(' ');
-      return `#${e.seq} [${t}] F=${faceTag(e.F)} → G=${faceTag(e.bestG)} sign=${e.sign > 0 ? '+1' : '-1'} drag=${e.dragLen.toFixed(2)}${e.valid ? '▸阈' + e.thr.toFixed(2) + ' ✓' : ' ✗未过阈'} | 候选: ${cand} | 转 ${e.notation} vPlus·drag=${e.vplusDot >= 0 ? '+' : ''}${e.vplusDot.toFixed(2)}`;
+      return `#${e.seq} [${t}] F=${faceTag(e.F)} → G=${faceTag(e.bestG)} sign=${e.sign > 0 ? '+1' : '-1'} drag=${e.dragLen.toFixed(2)}${e.valid ? '▸阈' + e.thr.toFixed(2) + ' ✓' : ' ✗未过阈'} | 候选: ${cand} | 转 ${e.notation} vPlus·drag=${e.vplusDot >= 0 ? '+' : ''}${e.vplusDot.toFixed(2)}` + codeLineText(e);
     }
     if (e.mode === 'pyra') {
-      return `#${e.seq} [${t}] 转轴=${e.axisLabel} layer=${e.layerCoord} sign=${e.sign > 0 ? '+1' : '-1'} drag=${e.dragLen.toFixed(2)}${e.valid ? ' ✓' : ' ✗'} | 转 ${e.notation} vPlus·drag=${e.vplusDot >= 0 ? '+' : ''}${e.vplusDot.toFixed(2)}`;
+      return `#${e.seq} [${t}] 转轴=${e.axisLabel} layer=${e.layerCoord} sign=${e.sign > 0 ? '+1' : '-1'} drag=${e.dragLen.toFixed(2)}${e.valid ? ' ✓' : ' ✗'} | 转 ${e.notation} vPlus·drag=${e.vplusDot >= 0 ? '+' : ''}${e.vplusDot.toFixed(2)}` + codeLineText(e);
     }
     const cand = e.cand.map(c => c.label + (c.s >= 0 ? '+' : '') + c.s.toFixed(2) + (c.sel ? '★' : '')).join(' ');
-    return `#${e.seq} [${t}] 轴${JSON.stringify(e.faceNormal)} → ${e.notation} sign=${e.sign > 0 ? '+1' : '-1'} drag=${e.dragLen.toFixed(2)}${e.valid ? ' ✓' : ' ✗'} | 候选: ${cand}`;
+    return `#${e.seq} [${t}] 轴${JSON.stringify(e.faceNormal)} → ${e.notation} sign=${e.sign > 0 ? '+1' : '-1'} drag=${e.dragLen.toFixed(2)}${e.valid ? ' ✓' : ' ✗'} | 候选: ${cand}` + codeLineText(e);
   }).join('\n');
 }
 document.getElementById('copyLog').addEventListener('click', (ev) => {
@@ -3197,13 +3342,11 @@ function fallbackCopy(txt, done) {
 // 撤销上一步：反向旋转并移除记录（不增加步数/计时）
 function undoLast() {
   if (isRotating) return;
-  // 从末尾向前找最后一个「用户步」，跳过 scramble 标记的打乱步：
-  // 误触 打乱/复原 后 history 里只剩打乱步，撤销即为 no-op，不会再去回溯打乱步
   let i = history.length - 1;
-  while (i >= 0 && history[i].scramble) i--;
   if (i < 0) return;
-  const h = history.splice(i, 1)[0];
-  startLayerRotation(h.axis, h.layer, -h.sign, false);
+  const code = history.splice(i, 1)[0];
+  const mv = decodeMove(code);
+  startLayerRotation(mv.axis, mv.layer, -mv.sign, false);
   updateRecordBar();
   if (opLog.length) { opLog.pop(); renderOpLog(); }
   // 步数递减：撤销不增加步数，但要把计数回退；退回 0 步即初始态，计时清零停止
@@ -3343,72 +3486,34 @@ document.getElementById('scramble').addEventListener('click', () => {
     }
   }
   history.length = 0;
+  scrambleMoves.length = 0;
   moveCount = 0;
   movesEl.textContent = '0';
   updateRecordBar();
   opLog.length = 0; renderOpLog();
   resetRun();
 
-  // 五魔方：随机面（避开连续同面）+ 随机层（含中间层）+ 随机方向
-  if (MODE === 'mega') {
-    let count = 0, last = -1;
-    const total = 40 * MEGA_K; // 每层都要充分打乱，阶数越高（层数 K 越多）步数越多
-    const doOne = () => {
-      if (count >= total) { checkSolved(); if (typeof window.__rubikSave === 'function') window.__rubikSave(); return; }
-      let fi;
-      do { fi = Math.floor(Math.random() * MEGA_NORMALS.length); } while (fi === last);
-      last = fi;
-      // 随机选层：1=最外层 … MEGA_K=最内层；含中间层，避免只打乱最外层
-      const layer = 1 + Math.floor(Math.random() * MEGA_K);
-      const sgn = Math.random() < 0.5 ? 1 : -1;
-      recordScrambleMove(MEGA_NORMALS[fi], layer, sgn);
-      count++;
-      waitRotate(MEGA_NORMALS[fi], layer, sgn, doOne);
-    };
-    doOne();
-    return;
-  }
-
-  if (MODE === 'pyra') {
-    let count = 0; const total = 20 + PYRA_ORDER * 4; let last = -1;
-    const doOne = () => {
-      if (count >= total) { checkSolved(); if (typeof window.__rubikSave === 'function') window.__rubikSave(); return; }
-      let ai; do { ai = Math.floor(Math.random() * 4); } while (ai === last); last = ai;
-      const layer = 1 + Math.floor(Math.random() * PYRA_ORDER);
-      const sgn = Math.random() < 0.5 ? 1 : -1;
-      recordScrambleMove(PYRA_AXES[ai].u, layer, sgn);
-      count++;
-      waitRotate(PYRA_AXES[ai].u, layer, sgn, doOne);
-    };
-    doOne();
-    return;
-  }
-
-  // 动态打乱：随机轴、随机层（含中间层）、随机方向
-  const AXES = [
-    new THREE.Vector3(1,0,0),
-    new THREE.Vector3(0,1,0),
-    new THREE.Vector3(0,0,1)
-  ];
-  const maxCoord = ORDER - 1;
-  const layers = [];
-  for (let v = -maxCoord; v <= maxCoord; v += 2) layers.push(v);
-
-  let count = 0;
-  const total = 18 + ORDER * 5; // 阶数越高步数越多
-  let lastAxis = -1;
+  // 打乱：直接从动作表随机取码再 decodeMove 得到 (轴, 层, 方向)。
+  // 动作表枚举了当前 (mode, order) 下所有合法的「轴-层」组合，三种模式共用一套逻辑，
+  // 无需各自拼 axis/layer/sign，也不可能生成越界层号等非法组合。
+  // 表基于刚重置的复原态构建；打乱只置换 slabs/coords、不改变其取值集合，故缓存在全程有效。
+  const mt = moveTable();
+  const nCodes = mt.table.length;
+  const total = (MODE === 'mega') ? 40 * MEGA_K          // 每层都要充分打乱，阶数越高步数越多
+              : (MODE === 'pyra') ? 20 + PYRA_ORDER * 4
+              : 18 + ORDER * 5;
+  let count = 0, lastAxis = null;
   const doOne = () => {
     if (count >= total) { checkSolved(); if (typeof window.__rubikSave === 'function') window.__rubikSave(); return; }
-    let ai;
-    do { ai = Math.floor(Math.random() * 3); }
-    while (ai === lastAxis); // 避免连续同一轴
-    const axis = AXES[ai];
-    const layer = layers[Math.floor(Math.random() * layers.length)];
-    const sign = Math.random() < 0.5 ? 1 : -1;
-    lastAxis = ai;
-    recordScrambleMove(axis, layer, sign);
+    let mv;
+    // 避免连续同一转轴（同端）：五魔方等价于原「避开连续同面」，金字塔/立方体等价于「避开连续同轴」。
+    // 判轴方向用 dot 而非 axisKey —— axisKey 经 Math.round，五魔方面法线会舍入撞车。
+    do { mv = decodeMove(Math.floor(Math.random() * nCodes)); }
+    while (lastAxis && mv.axis.dot(lastAxis) > 0.999);
+    lastAxis = mv.axis;                                  // decodeMove 返回的是 clone，存引用安全
+    recordScrambleMove(mv.axis, mv.layer, mv.sign);
     count++;
-    waitRotate(axis, layer, sign, doOne);
+    waitRotate(mv.axis, mv.layer, mv.sign, doOne);
   };
   doOne();
 });
@@ -3447,6 +3552,7 @@ document.getElementById('reset').addEventListener('click', () => {
     }
   }
   history.length = 0;
+  scrambleMoves.length = 0;
   moveCount = 0;
   movesEl.textContent = '0';
   updateRecordBar();
@@ -3488,6 +3594,7 @@ function setOrder(n) {
   buildPuzzle();
   fitCamera();
   history.length = 0;
+  scrambleMoves.length = 0;
   moveCount = 0;
   movesEl.textContent = '0';
   updateRecordBar();
@@ -3526,6 +3633,7 @@ document.getElementById('schemeSwitch').addEventListener('click', (e) => {
     buildPuzzle();   // 应用新配色并复原
     // 切换配色等同于重置：清空进度与计时（与 setMode/setOrder 一致）
     history.length = 0;
+  scrambleMoves.length = 0;
     moveCount = 0;
     movesEl.textContent = '0';
     updateRecordBar();
@@ -3567,6 +3675,7 @@ function setMode(mode) {
   buildPuzzle();
   fitCamera();
   history.length = 0;
+  scrambleMoves.length = 0;
   moveCount = 0;
   movesEl.textContent = '0';
   updateRecordBar();
@@ -3670,9 +3779,8 @@ window.addEventListener('resize', () => {
       // 否则正常运行时 timer.elapsed 一直为 0（只有 stopRun 才累加），刷新后计时归零。
       elapsed: (timer && typeof timer.elapsed === 'number')
         ? timer.elapsed + (timer.running ? performance.now() - timer.start : 0) : 0,
-      history: (history || []).map(function (h) {
-        return { a: [R(h.axis.x), R(h.axis.y), R(h.axis.z)], layer: h.layer, sign: h.sign, label: h.label, t: h.t, sc: h.scramble ? 1 : 0 };
-      }),
+      history: (history || []).slice(),   // 整数动作码（仅用户步，供撤销）
+      scramble: scrambleMoves.slice(),    // 打乱步整数动作码（供恢复重放，不可撤销）
       cam: {
         p: [R(camera.position.x), R(camera.position.y), R(camera.position.z)],
         t: [R(controls.target.x), R(controls.target.y), R(controls.target.z)],
@@ -3741,30 +3849,66 @@ window.addEventListener('resize', () => {
       if (order !== (MODE === 'mega' ? MEGA_ORDER : MODE === 'pyra' ? PYRA_ORDER : ORDER) && typeof window.setOrder === 'function') {
         window.setOrder(order);
       }
-      // 快速恢复（无重放、无卡顿）：三种模式统一用颜色矩阵 reader 反推块位姿
+      // 统一快速恢复：从复原态重放「打乱步 + 用户步」整数动作码（回放 = 逆序反号，已验证精确）。
+      // 优先回放；仅当二者皆空（极旧存档）时退回颜色矩阵 reader。
       var restored = false;
-      if (ms.matrix) {
+      var codes = [];
+      if (ms.scramble && ms.scramble.length) codes = codes.concat(ms.scramble);
+      if (ms.history && ms.history.length) codes = codes.concat(ms.history);
+      if (codes.length) {
+        // 先复位到复原态（与 reset / 打乱基准一致）
+        for (var ci = 0; ci < cubies.length; ci++) {
+          var cc = cubies[ci];
+          cc.position.copy(cc.userData.initialPos);
+          cc.quaternion.copy(cc.userData.initialQuat);
+          cc.userData.coords.copy(cc.userData.initialCoords);
+          if (cc.userData.initialCenter) {
+            cc.userData.center.copy(cc.userData.initialCenter);
+            cc.userData.slabs = cc.userData.initialSlabs.slice();
+          }
+        }
+        try {
+          for (var r2 = 0; r2 < codes.length; r2++) {
+            var code = codes[r2];
+            var dc = (typeof code === 'number')
+              ? decodeMove(code)
+              : { axis: new THREE.Vector3(code.a[0], code.a[1], code.a[2]), layer: code.layer, sign: (code.sign > 0 ? 1 : -1) };
+            waitRotate(dc.axis, dc.layer, dc.sign);
+          }
+          restored = true;
+        } catch (eRe) { restored = false; }
+      }
+      // 旧 v1 存档（无 scramble 且 history 为空）兜底：颜色矩阵 reader 反推块位姿
+      if (!restored && ms.matrix) {
         try {
           if (MODE === 'cube') restored = cubeReader(ms.matrix);
           else if (MODE === 'mega') restored = megaReader(ms.matrix);
           else if (MODE === 'pyra') restored = pyraReader(ms.matrix);
         } catch (eR) { restored = false; }
       }
-      // 兜底：极旧存档或 reader 失败 → 重放操作历史
-      if (!restored && ms.history && ms.history.length) {
-        try {
-          for (var r = 0; r < ms.history.length; r++) {
-            var hr = ms.history[r];
-            waitRotate(new THREE.Vector3(hr.a[0], hr.a[1], hr.a[2]), hr.layer, hr.sign);
-          }
-          restored = true;
-        } catch (eRe) { restored = false; }
-      }
-      // 重建历史（setOrder 已清空 history.length=0）；重放不会写 history，需手动补回
+      // 重建 history（仅用户步整数码，供撤销；scramble 不入 history，撤销不能退入已打乱基准态）
       history.length = 0;
+      // 重建 scrambleMoves（供下次恢复重放；打乱步不可撤销）
+      scrambleMoves.length = 0;
+      if (ms.scramble) {
+        for (var sIdx = 0; sIdx < ms.scramble.length; sIdx++) {
+          var sm = ms.scramble[sIdx];
+          if (typeof sm === 'number') scrambleMoves.push(sm);
+          else if (sm && sm.a) {
+            var mc2 = moveCode(new THREE.Vector3(sm.a[0], sm.a[1], sm.a[2]), sm.layer, sm.sign);
+            if (mc2 >= 0) scrambleMoves.push(mc2);
+          }
+        }
+      }
       for (var k = 0; k < (ms.history ? ms.history.length : 0); k++) {
         var h = ms.history[k];
-        history.push({ axis: new THREE.Vector3(h.a[0], h.a[1], h.a[2]), layer: h.layer, sign: h.sign, label: h.label, t: h.t, scramble: h.sc ? true : false });
+        if (typeof h === 'number') {
+          history.push(h); // 新格式：整数动作码
+        } else {
+          if (h.sc) continue; // 旧格式：打乱步丢弃（基准态已含于矩阵）
+          var mc = moveCode(new THREE.Vector3(h.a[0], h.a[1], h.a[2]), h.layer, h.sign);
+          if (mc >= 0) history.push(mc);
+        }
       }
       moveCount = ms.moveCount || 0;
       movesEl.textContent = String(moveCount);

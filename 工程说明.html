@@ -76,8 +76,10 @@
   <a href="#timer">10. 计时与步数</a>
   <a href="#persist">11. 持久化</a>
   <a class="sub" href="#persist-format">11.1 存档格式</a>
-  <a class="sub" href="#persist-restore">11.2 恢复重放</a>
+  <a class="sub" href="#persist-restore">11.2 恢复（矩阵 reader）</a>
   <a class="sub" href="#persist-backend">11.3 后端抽象</a>
+  <a class="sub" href="#persist-bench">11.4 性能实测</a>
+  <a class="sub" href="#persist-code">11.5 动作码陷阱</a>
   <a href="#ai">12. App Inventor 集成</a>
   <a href="#ref">13. 函数/常量速查</a>
   <a href="#todo">14. 已知问题/待办</a>
@@ -273,7 +275,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="ops">9. 打乱 / 撤销 / 复原</h2>
   <ul>
     <li><strong>打乱 scramble</strong>：动态随机——随机面（避开连续同面）+ 随机层（<code>1..MEGA_K</code> / <code>1..PYRA_ORDER</code>，含中间层）+ 随机方向；步数随阶数增大（五魔方 <code>40*MEGA_K</code>，金字塔 <code>20+PYRA_ORDER*4</code>）。用 <code>waitRotate</code> 递归串接。</li>
-    <li><strong>撤销 undoLast</strong>：对 <code>history</code> 末尾一步取反 <code>sign</code> 后 <code>startLayerRotation</code>，并从 history 弹出。</li>
+    <li><strong>撤销 undoLast</strong>：从 history 末尾向前找到最后一个<strong>用户步</strong>（跳过 <code>scramble</code> 标记的打乱步）取反 <code>sign</code> 重放（<code>record=false</code>），再从 history 移除；<code>moveCount</code> 同步递减、步数显示回退，退回到 0 步时 <code>resetRun()</code> 清零计时。误触 打乱 / 复原 后没有可撤销的用户步，撤销为 no-op，不会回溯打乱步。</li>
     <li><strong>复原 reset</strong>：把所有块 <code>position/quaternion/coords/center/slabs</code> 拷回 <code>initial*</code> 备份，清空 history、步数、计时、操作日志。</li>
     <li><strong>复原判定 checkSolved</strong>：立方体比每块 <code>coords</code> 是否等于 <code>initialCoords</code>；五魔方比每面 11 张贴纸颜色集合（灰块跳过）；金字塔类似。成功则 <code>stopRun()</code>。</li>
   </ul>
@@ -305,17 +307,19 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
 // 单个模式槽 modeState（buildModeState 产出）：
 { order, moveCount,
   elapsed: timer.elapsed + (timer.running ? performance.now()-timer.start : 0),
-  history: [ { a:[x,y,z], layer, sign, label, t, sc }, ... ],  // sc=1 表示打乱步
-  cam: { p:[x,y,z], t:[x,y,z], q:[x,y,z,w] } }                // q=相机姿态四元数</code></pre>
-  <div class="note">紧凑存档<strong>只存操作历史 + 元信息 + 视角</strong>，不写逐块浮点坐标（体积更小、无漂移）。切换模式只覆盖对应槽，其它模式与全局 <code>bg</code> 保留；旧 v1 单槽格式读取时由 <code>migrateContainer</code> 自动升级为 v2 多槽容器（旧状态并入其 <code>mode</code> 对应槽并立即落盘）。</div>
+  history: [ 0, 5, 22, ... ],                    // 整数动作码（仅用户步；供撤销）
+  scramble: [ 4, 0, 2, ... ],                   // 整数动作码（打乱步；供恢复重放，不可撤销）
+  cam:    { p:[x,y,z], t:[x,y,z], q:[x,y,z,w] }, // q=相机姿态四元数
+  matrix: [ [c0,c1,...], ... ] }                 // 颜色矩阵：每面每 cell 的贴纸颜色（仅极旧存档兜底；新存档恢复走重放）</code></pre>
+  <div class="note">存档 = <strong>打乱步整数动作码 + 用户步整数动作码 + 元信息 + 视角</strong>（颜色矩阵仅保留作极旧存档兜底）。恢复时 <strong>从复原态重放「scramble 然后 history」</strong> 的整数动作码（<code>waitRotate</code> 同步、与正式转动数学完全一致），状态精确复现、无坐标漂移。动作码由 <code>moveTable()</code> 按 <code>(mode, order)</code> 确定性枚举生成：<code>code = 轴层下标 * 2 + (sign&gt;0 ? 0 : 1)</code>，<code>decodeMove(code)</code> 还原为 <code>{axis, layer, sign}</code>；存/取两侧表一致，存档跨会话有效、无需迁移。<strong>打乱步与用户步分存</strong>：<code>scramble</code> 不可撤销（撤销边界停在已打乱基准态），<code>history</code> 供撤销。旧格式（<code>{a:[x,y,z], layer, sign, sc}</code>，<code>sc=1</code> 为打乱步）读取时由 <code>applyModeState</code> 用 <code>moveCode()</code> 转为整数码；<strong>仅当 scramble 与 history 皆空（极旧存档）才退回颜色矩阵 reader</strong>。切换模式只覆盖对应槽，其它模式与全局 <code>bg</code> 保留；旧 v1 单槽格式由 <code>migrateContainer</code> 自动升级为 v2 多槽。</div>
 
-  <h3 id="persist-restore">11.2 恢复重放 applyRestore / applyModeState</h3>
+  <h3 id="persist-restore">11.2 恢复 applyRestore / applyModeState（重放优先，矩阵兜底）</h3>
   <ol>
     <li>读容器；旧 v1 单槽格式 → <code>migrateContainer</code> 升级为 v2 多槽（旧状态并入其 <code>mode</code> 对应槽，并立即落盘迁移结果）。</li>
     <li>恢复全局背景 <code>bg</code>。</li>
     <li>先把<strong>当前模式</strong>（默认 cube）的槽 <code>applyModeState</code> 进内存——这样后续切到 <code>tm</code> 时 <code>setMode</code> 包装的即时 <code>saveState()</code> 写回的是真实进度，而非默认复原态，避免覆盖其它模式已存进度。</li>
     <li>若最后活跃模式 <code>tm ≠ MODE</code>，调 <code>window.setMode(tm)</code> 切过去并载入其槽（<code>setMode</code> 包装会先保存当前模式、再载入目标模式槽）；否则载入当前模式槽。</li>
-    <li><code>applyModeState</code> 内部：按 <code>order</code> 调 <code>setOrder</code>；优先按 <code>history</code> 用 <code>waitRotate(axis, layer, sign)</code> <strong>重放</strong>重建（与正式转动数学完全一致）；无 history 时回退逐块坐标（<code>p/q/co/ce/sl</code>，需块数匹配）；补回 history/moveCount/timer/cam/bg；cam.q 直接重建姿态（旧存档无 q 则回退由位置 <code>lookAt</code>），再 <code>fitCamera(true)</code> <strong>保持当前视角朝向</strong>做屏幕适应；恢复计时不自动 running（保持暂停）。</li>
+    <li><code>applyModeState</code> 内部：按 <code>order</code> 调 <code>setOrder</code>；<strong>优先回放「scramble + history」整数动作码</strong>（<code>waitRotate</code> <strong>不传 cb → 同步</strong>，与正式转动数学完全一致，已验证 cube/mega/pyra 三种模式物理精确复现、刷新与模式切换都正确恢复）；仅当 scramble 与 history 皆空（极旧存档）才<strong>退回颜色矩阵 reader</strong>。随后用整数码<strong>重建 history 与 scrambleMoves</strong> 供撤销 / 下次恢复（旧格式用 <code>moveCode()</code> 转换，<code>sc</code> 打乱步归入 scramble）；补回 moveCount/timer/cam/bg；cam.q 直接重建姿态（旧存档无 q 则回退由位置 <code>lookAt</code>），再 <code>fitCamera(true)</code> <strong>保持当前视角朝向</strong>做屏幕适应；恢复计时不自动 running（保持暂停）。</li>
   </ol>
 
   <h3 id="persist-backend">11.3 后端抽象</h3>
@@ -324,6 +328,39 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
     <li><code>rawGet/rawSet/rawRemove</code>：业务不感知后端（单 key <code>rubik_state_v1</code>）。保存 → <code>setWebViewString</code> 触发 App 端落地；读取 → <code>getWebViewString()</code>。</li>
     <li><strong>保存时机</strong>：包装 <code>finishRotation/setOrder/setMode</code>，每次变更后 <code>saveSoon()</code> 防抖 200ms；背景变化、<code>pagehide/visibilitychange/beforeunload</code> 立即 <code>saveState</code>。<code>isRotating</code> 中跳过保存避免半步状态。<code>setMode</code> 包装先保存当前模式再切目标模式并载入其槽——<strong>清除存档只置空当前模式槽 <code>c.modes[MODE]=null</code></strong>，其它模式与全局 <code>bg</code> 保留（v1.2.11）。</li>
     <li><strong>启动恢复</strong>：<code>startupRestore()</code> 先即时恢复；App Inventor 下再轮询 <code>getWebViewString()</code> 最多 ~3.6s 等 App 在 <code>Screen.Initialize</code> 写入。<span class="tag v">v1.2.9 修复</span> 轮询中一旦 <code>peekValidSave()</code> 检测到有效存档（含「无操作记录但 App 已写入复原态」）即<strong>提前终止</strong>，避免从还原态退出、无操作记录重载时傻等满 3.6s 卡住无法操作。</li>
+  </ul>
+
+  <h3 id="persist-bench">11.4 性能实测（重放 vs 颜色矩阵 reader）</h3>
+  <p>在真实 headless Chromium 中做页面内计时（SwiftShader 软渲染）。<strong>基准方法与完整数据表见 <code>README.md</code>「性能实测」章节</strong>，此处只记结论与决策相关数字。</p>
+  <ul>
+    <li><strong>重放严格线性</strong>：每步成本在 1 万步与 3 万步上几乎相同（cube 20：0.105 vs 0.104 ms），无 GC / 缓存拐点。常规单局（打乱 ~200 步 + 用户步，合计 300–700 步）最坏 110ms（cube 20），多数 &lt; 30ms；1 万步最坏 1.05s。</li>
+    <li><strong>颜色矩阵 reader（曾一度取代重放）约 O(n²)</strong>：27 → 343 → 8000 块对应 0.7 → 8.5 → <strong>5444 ms</strong>。<strong>cube 20 恢复一次约 5.2 秒</strong>（已复现两次：5246 / 5444 ms）。</li>
+    <li><strong>结论</strong>：去掉矩阵、改回「复原态 + 同步重放动作码」，在 cube 20 上快 5 倍（1 万步）～11 倍（3 千步），盈亏平衡点约 <strong>5 万步</strong>；代价是存档体积由「恒定」变为「随步数线性」（1 万步 53KB，约占 5MB 配额 1%）。</li>
+    <li><strong>计时陷阱</strong>：<code>waitRotate(axis, layer, sign, cb)</code> <strong>传 cb 会走 <code>setTimeout(cb, 30)</code></strong>（打乱动画用）。恢复与基准<strong>必须不传 cb</strong> 走同步路径，否则 1 万步 = 300 秒，完全掩盖真实开销。另：<code>setOrder</code> 的落盘是 <code>saveSoon()</code> 200ms 防抖，测存档体积前须显式 <code>window.__rubikSave()</code>。</li>
+    <li>两种策略都要先付 <code>buildPuzzle</code> 构造开销（cube 20 108.9ms、mega 10 135.9ms、pyra 20 50.4ms），与恢复策略无关；<code>reset</code> 回复原态可忽略（≤1.6ms）。</li>
+  </ul>
+
+  <h3 id="persist-code">11.5 动作码机制与三个已修陷阱（调试经验）</h3>
+  <p><strong>表的排布不变量</strong>：<code>moveTable()</code> 为每个「轴-层」对 push <strong>两条</strong>条目（<code>sign=+1</code> / <code>sign=-1</code>），但 <code>idx</code> 每次只 +1（按层计数）。故第 <code>i</code> 个层对占据 <code>table[2i]</code> 与 <code>table[2i+1]</code>，而 <code>moveCode</code> 返回 <code>i*2 + bit</code> —— <strong><code>code</code> 本身就是条目下标</strong>。</p>
+  <ul>
+    <li><strong>陷阱 1（最隐蔽）：<code>decodeMove</code> 索引用 <code>table[Math.floor(code/2)]</code>。</strong> 少乘一个 2，偏移随层号线性增大。症状极具误导性：第 1 条（<code>i=0</code>）碰巧正确，从第 2 条起全错；表现为「<code>转轴=D layer=1</code> 却解码成 <code>B L2</code>」。修复：<code>table[code]</code>。</li>
+    <li><strong>陷阱 2：<code>selectMoved</code> 对 mega/pyra 的负层号会夹成 1</strong>（<code>m = layerCoord&gt;=1 ? layerCoord : 1</code>）。因此<strong>不能</strong>把带符号负层号存进动作表。修复：存条目时<strong>轴按 slab 符号翻转</strong>（保留 b 端方向）、<strong>层号取绝对值</strong>；<code>decodeMove</code> 返回的轴方向即与 <code>det.axis</code> 一致，<code>selectMoved</code> 靠 <code>dot</code> 符号正确选端。cube 用对称坐标、轴恒正，保持原样。</li>
+    <li><strong>陷阱 3：判轴必须用 <code>abs(dot)</code> + <code>endSign</code></strong>（<code>axisIndexWithSign</code>）。转轴可能是轴对的 b 端（方向为负），只匹配正端会把 b 端抓取编成 a 端层。</li>
+  </ul>
+  <p><strong>调试手段（本次定位问题所用，建议保留）</strong>：</p>
+  <ul>
+    <li>VIZ 面板（<code>?viz=1</code>）的 <code>vizMoveMap(axis, layerCoord, sign)</code> 实时显示 <code>moveCode</code> 与 <code>decodeMove</code>，并比对 <strong>「live 判定选中的块集合」与「decode 后 <code>selectMoved</code> 选中的块集合」是否相等</strong>。</li>
+    <li>操作日志每步输出 <code>动作码=N → 记号 (轴 L? ±1)</code>，便于事后核对（<code>codeLineHTML</code> / <code>codeLineText</code>）。</li>
+    <li><strong>判据是「块集合相等」，不是比较轴/层数值</strong>：mega/pyra 的 <code>decodeMove().layer</code>（绝对值）与 <code>det.layerCoord</code> 本就符号不同，直接比数值会误报。</li>
+    <li><strong>坑：<code>axisKey()</code> 内部 <code>Math.round</code></strong>，五魔方面法线（如 <code>(0.3,0.95,0.1)</code>）会被舍入成 <code>(0,1,0)</code> 而互相撞车，<strong>不能用于判轴</strong>；判同向用 <code>axis.dot(lastAxis) &gt; 0.999</code>。</li>
+  </ul>
+
+  <h3 id="persist-quat">11.6 状态比较陷阱：四元数 ± 等价（本次测试假象）</h3>
+  <p><strong>现象</strong>：用「逐块四元数 <code>toFixed(3)</code> 字符串相等」比对「重放复现实时打乱」与「<code>__rubikRestore</code> 重放存档」两套方案时，mega 模式报「确定性误差 1.618」、某步报「22 步差异」，一度误判回放 / 撤销逻辑有 bug。</p>
+  <ul>
+    <li><strong>根因</strong>：四元数 <code>q</code> 与 <code>-q</code> 表示<strong>同一旋转</strong>。重放链与存档链各自归一化，符号可能相反，分量差 = 2 × 单分量（如 2×0.809 ≈ <strong>1.618 = φ 黄金比例</strong>，或单块整组分量同时反号）。这是<strong>数学等价</strong>，不是状态差异。</li>
+    <li><strong>正确判据</strong>：符号不敏感比较 —— <code>min( ‖q1−q2‖, ‖q1+q2‖ ) &lt; 1e-9</code>（任一符号下都足够接近）。用此判据后，cube/mega/pyra 三种模式的「重放复现实时打乱」与「<code>__rubikRestore</code> 重放存档」<strong>物理差异均为 0</strong>。</li>
+    <li><strong>结论</strong>：<strong>撤销 / 回放逻辑精确无误</strong>（用户已确认「撤销逻辑正确，回放只是反过来」）。凡用浮点四元数做状态比较，一律改用符号不敏感写法，<strong>禁止用 <code>toFixed</code> 字符串相等或裸分量相减</strong>。</li>
   </ul>
 
   <!-- ============ 12 ============ -->
@@ -358,12 +395,14 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
     <li><strong>触屏视角旋转</strong>：已用自有 trackball 接管，单指空白拖动转视角、双指捏合缩放，均为 pointer 事件统一处理，不依赖 <code>OrbitControls</code> 的触屏分支，无需再实测确认。</li>
     <li>五魔方/金字塔复原判定为「逐面颜色一致」，未做「是否真的可解」的强校验；灰块已正确排除。</li>
     <li>高阶（20 阶立方体/金字塔）cubie 数量大，纯同步构建与重放可能影响低端机首屏；可考虑分帧构建（目前为一次性同步）。</li>
+    <li><strong>20 阶立方体恢复卡顿约 5.2 秒（已修复）</strong>：原「颜色矩阵 reader」约 O(n²)（cube 20 实测 5244/5446 ms，详见 11.4）。自 <code>v1.2.15</code> 起已<strong>切回「复原态 + 同步重放动作码」</strong>：打乱步用新增的 <code>scramble</code> 整数码数组与用户步 <code>history</code> 分开存（撤销边界停在已打乱基准态、不变），旧矩阵存档仅作极旧兜底（11.1/11.2）。1 万步仅 1.05 秒（快 5 倍）、3 千步 462ms（快 11 倍）。</li>
   </ul>
 
   <!-- ============ 15 ============ -->
   <h2 class="sec" id="changelog">15. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>1.2.15</code></td><td>恢复架构切回「复原态 + 同步重放动作码」修复 mega/pyra 模式切换/刷新不恢复：打乱步新增 <code>scramble</code> 整数码数组与 <code>history</code> 分存（撤销边界停在已打乱基准态、不变），矩阵 reader 仅作极旧存档兜底。记录测试经验：四元数 ± 等价（<code>q</code>/<code>-q</code> 同旋转，分量差可达 1.618=φ），状态比较须符号不敏感 <code>min(‖q1−q2‖,‖q1+q2‖)&lt;1e-9</code>，否则会把等效态误报成 bug。</td></tr>
     <tr><td><code>1.2.12</code></td><td>移除界面「操作记录栏」，根治高步数 O(N²) 性能问题（万步注入 38.8s→38ms）；<code>updateRecordBar</code> 置空实现，撤销/打乱/复原/恢复调用链不变。</td></tr>
     <tr><td><code>1.2.11</code></td><td>持久化改为按魔方类型分槽（v2 容器：cube/mega/pyra 各自独立进度）；切换模式互不影响、清除存档只影响当前类型；旧 v1 单槽格式读取时自动迁移为 v2。</td></tr>
     <tr><td><code>1.2.10</code></td><td>四元数累积归一化（防连续拖拽旋转微小误差累积导致漂移/变形/飞出）；载入恢复时保持已恢复姿态做一次屏幕适应 <code>fitCamera(true)</code>，修复部分平台初始画布不居中。</td></tr>
