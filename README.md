@@ -30,6 +30,9 @@ python3 -m http.server 8123
 
 ## 版本
 
+- v1.2.20
+  - 五魔方 **6 色方案加大色差**，修复「光照下黄色与橙色难以区分」：橙-黄的 CIE Lab 色差 ΔE76 由 **59.0 提升到 77.3**（越过阈值 70），红-橙由 34.3 提升到 43.0，15 个色对中低于阈值的由 3 对降至 1 对。新色值：白 `#fafafa` / 红 `#b71234` / 橙 `#f04e00` / 黄 `#ffe000` / 绿 `#009b48` / 蓝 `#0046ad`（仍为标准速拧配色，暖色三色主要靠明度差分离：深红 L\*39 / 亮橙 L\*56 / 明黄 L\*89）。
+  - 附带结论（已验证）：五魔方 6 色的**相邻关系与色序无关** —— 枚举 5 种环色的全部 120 种排列，「相邻颜色对」集合完全相同（6 色两两皆相邻，15 对 = C(6,2)）。因此无法通过重排色序让相近色不相邻，改善辨识度只能调整色值本身。
 - v1.2.19
   - 修复「动作码越界导致 `reading 'axis'` 崩溃」：`decodeMove(code)` 在 `code` 超出当前 `(mode, order)` 动作表范围时，`mt.table[code]` 为 `undefined`，再读 `e.axis` 抛错。越界来源有两类——(A) 实时转动中 `moveCode` 失败返回 -1 被 `addHistory` 漏入 `history`；(B) 恢复存档时把旧版本 / 跨阶数残码直接塞进 `history`/`scrambleMoves`。加固共四处：① `decodeMove` 越界/非整数/缺失一律返回 `null`，由调用方丢弃，不再抛错；② `addHistory` 拦截 `moveCode` 返回 -1；③ `undoLast`、`codeLineHTML`/`codeLineText`（操作日志）、`vizMoveMap`（调试面板）对 `null` 安全降级；④ `applyModeState` 恢复时将整数码与 `moveTable().table.length` 比对，越界残码直接丢弃。据此撤销 / 渲染 / 加载存档均不会再因历史动作码越界崩溃。
   - 顺带修复 mega/pyra「切模式 / 刷新后贴图错乱」：此前 `megaPaintFromMatrix`/`pyraPaintFromMatrix` 用 `ch.material.color.set(col)` 就地改色，因 `megaMat` 按颜色缓存共享材质，会污染所有同色贴纸；改为按目标色重新指派 `ch.material = megaMat(col)`（立方体本就独立材质故一直正常）。

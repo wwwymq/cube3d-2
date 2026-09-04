@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.19" name="app-version">
+<meta content="1.2.20" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1469,14 +1469,22 @@ const HEX_NAME = {           // 颜色 hex → 中文名（用于 HUD 面标签�
   0xf5f5f5: '白', 0xffd600: '黄', 0xe53935: '红', 0xff6f00: '橙',
   0x1e88e5: '蓝', 0x43a047: '绿', 0x8e24aa: '紫', 0x00bcd4: '青',
   0xff4081: '粉', 0x8bc34a: '浅绿', 0x283593: '靛', 0x263238: '黑',
+  // 6 色方案加大色差后的新色值（上面 6 色的旧值仍被 twelve 方案复用，不可删）
+  0xfafafa: '白', 0xffe000: '黄', 0xb71234: '红', 0xf04e00: '橙',
+  0x0046ad: '蓝', 0x009b48: '绿',
 };
-// 五魔方两套配色（用穷举搜索得到的最优色序，使相近色尽量不相邻）：
+// 五魔方两套配色：
 //  six    = 6 色标准版（商业/速拧主流）：白/黄/红/橙/蓝/绿，每色占 2 个对跖面
 //  twelve = 12 色版：每面一色，对跖面配成「强色 ↔ 对比色」
+// ★ 重要结论（v1.2.20）：6 色方案的邻接关系与色序无关 —— 枚举 5 种环色全部 120 种排列，
+//   得到的「相邻颜色对」集合完全相同，6 色两两皆相邻（15 对 = C(6,2)）。故旧注释所称
+//   「穷举最优色序使相近色不相邻」在此拓扑下无效，改善辨识度只能靠调整色值本身拉大色差。
+//   当前 six 色值按 CIE Lab ΔE76（阈值 70）选取：相对旧值 橙-黄 59.0→77.3、红-橙 34.3→43.0，
+//   15 对中低于阈值的由 3 对降至 1 对；暖色三色主要靠明度差分离（深红 L*39 / 亮橙 L*56 / 明黄 L*89）。
 const MEGA_SCHEME = {
   six: {
-    top: 0xf5f5f5,
-    ring: [0xe53935, 0x43a047, 0xff6f00, 0x1e88e5, 0xffd600], // 上环(环绕顶的顺时针)：红 绿 橙 蓝 黄
+    top: 0xfafafa,
+    ring: [0xb71234, 0x009b48, 0xf04e00, 0x0046ad, 0xffe000], // 上环(环绕顶的顺时针)：红 绿 橙 蓝 黄
     pair: null,                                                               // 对跖面同色
   },
   twelve: {
