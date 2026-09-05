@@ -1600,6 +1600,259 @@ function buildCube(order) {
 }
 }
 
+// ============ 统一渲染层（unified body 原型，立方体，?unified=1 开启）============
+// 模型（与旧渲染的关键差别）：
+//  · 本体 = 1 个永久正多面体几何，构建一次后永不变动、永不重建。
+//  · 贴纸 = 1 个合并几何体，顶点位置固定为「求解态网格」。一次整步转动把动层格子精确
+//    映射到同层的其它格子上，故**网格本身是转动不变量**；转动改变的只有「图案」= 顶点色。
+//  · 动画期：本体用 2 组裁剪面临时切开（几何体零改动），动层贴纸用 aMove 属性在顶点
+//    着色器里临时旋转。两者都在 finishRotation 复位 —— 所以 finishRotation 完全不碰几何体。
+const UNIFIED = /[?&]unified=1/.test(location.search);
+
+const unifiedGroup = new THREE.Group();
+cubeGroup.add(unifiedGroup);
+
+const uni = {
+  ready: false,
+  geo: null, stickerMesh: null,
+  bodyMain: null, bodyB: null, bodyMoving: null,
+  stickerInfo: [],   // [{fi, cell, v0}] —— 每片贴纸固定 6 个顶点
+  cubieStart: [],    // cubie 索引 -> 顶点起始下标
+  cubieCount: [],    // cubie 索引 -> 顶点数
+  aMove: null, moveAttr: null, colorAttr: null,
+  uAxis: { value: new THREE.Vector3(0, 1, 0) },
+  uAngle: { value: 0 },
+  planeLo: new THREE.Plane(new THREE.Vector3(0, -1, 0), 0),
+  planeHi: new THREE.Plane(new THREE.Vector3(0, 1, 0), 0),
+};
+
+// 贴纸材质：顶点色 + 顶点着色器按 aMove 绕轴旋转（罗德里格公式，列主序）
+function uniStickerMaterial() {
+  // polygonOffset 必须保留：贴纸仅比本体表面外凸 0.02，无偏移会在深度精度不足时
+  // 与本体 z-fighting，表现为贴纸局部被黑色本体穿透（旧渲染的贴纸同样带此设置）。
+  const m = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+  });
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.uAxis = uni.uAxis;
+    shader.uniforms.uAngle = uni.uAngle;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+uniform vec3 uAxis;
+uniform float uAngle;
+attribute float aMove;
+mat3 uniRotAxis(vec3 a, float c, float s){
+  float t = 1.0 - c;
+  return mat3(
+    t*a.x*a.x + c,     t*a.x*a.y + s*a.z, t*a.x*a.z - s*a.y,
+    t*a.x*a.y - s*a.z, t*a.y*a.y + c,     t*a.y*a.z + s*a.x,
+    t*a.x*a.z + s*a.y, t*a.y*a.z - s*a.x, t*a.z*a.z + c);
+}`)
+      .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+if (aMove > 0.5) objectNormal = uniRotAxis(uAxis, cos(uAngle), sin(uAngle)) * objectNormal;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+if (aMove > 0.5) transformed = uniRotAxis(uAxis, cos(uAngle), sin(uAngle)) * transformed;`);
+  };
+  return m;
+}
+
+// 本体材质：黑色、双面（裁剪面不封盖，双面让内腔背面也呈黑色，视觉上等于「封盖」）
+function uniBodyMaterial() {
+  return new THREE.MeshStandardMaterial({
+    color: INNER, roughness: 0.6, metalness: 0.05, side: THREE.DoubleSide
+  });
+}
+
+function disposeUnified() {
+  while (unifiedGroup.children.length) {
+    const o = unifiedGroup.children.pop();
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) o.material.dispose();
+    unifiedGroup.remove(o);
+  }
+  uni.ready = false;
+  uni.stickerInfo = []; uni.cubieStart = []; uni.cubieCount = [];
+  uni.stickerMesh = uni.bodyMain = uni.bodyB = uni.bodyMoving = null;
+  uni.geo = null; uni.aMove = null; uni.moveAttr = null; uni.colorAttr = null;
+}
+
+// 按当前 cubies 装配统一渲染资产（仅立方体）
+function buildUnified() {
+  disposeUnified();
+  if (!UNIFIED || MODE !== 'cube') return;
+  renderer.localClippingEnabled = true;
+
+  const src = (stickerGeo.index ? stickerGeo.toNonIndexed() : stickerGeo)
+    .attributes.position.array;          // 每片贴纸固定 6 个顶点
+  const VERTS_PER_STICKER = 6;
+
+  scene.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(cubeGroup.matrixWorld).invert();
+  const tmpM = new THREE.Matrix4(), nrmM = new THREE.Matrix3();
+  const v = new THREE.Vector3(), nrm = new THREE.Vector3(), co = new THREE.Vector3();
+
+  const pos = [], nor = [], col = [];
+
+  for (let ci = 0; ci < cubies.length; ci++) {
+    const c = cubies[ci];
+    c.userData.idx = ci;
+    uni.cubieStart[ci] = pos.length / 3;
+    for (const ch of c.children) {
+      if (!ch.userData.isSticker) continue;
+      tmpM.multiplyMatrices(invRoot, ch.matrixWorld);
+      nrmM.getNormalMatrix(tmpM);
+      nrm.set(0, 0, 1).applyMatrix3(nrmM).normalize();
+      const fi = cubeFaceIndex(nrm);
+      co.copy(c.position).multiplyScalar(2);
+      const cell = fi >= 0 ? cubeCellOf(fi, co.x, co.y, co.z) : -1;
+      const v0 = pos.length / 3;
+      for (let k = 0; k < VERTS_PER_STICKER; k++) {
+        v.set(src[k * 3], src[k * 3 + 1], src[k * 3 + 2]).applyMatrix4(tmpM);
+        pos.push(v.x, v.y, v.z);
+        nor.push(nrm.x, nrm.y, nrm.z);
+        col.push(1, 1, 1);
+      }
+      uni.stickerInfo.push({ fi, cell, v0 });
+    }
+    uni.cubieCount[ci] = pos.length / 3 - uni.cubieStart[ci];
+  }
+
+  const n = pos.length / 3;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(nor), 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3));
+  uni.aMove = new Float32Array(n);
+  uni.moveAttr = new THREE.BufferAttribute(uni.aMove, 1);
+  geo.setAttribute('aMove', uni.moveAttr);
+
+  uni.geo = geo;
+  uni.colorAttr = geo.attributes.color;
+
+  uni.stickerMesh = new THREE.Mesh(geo, uniStickerMaterial());
+  unifiedGroup.add(uni.stickerMesh);
+
+  // 本体：一份几何 + 三个材质变体（主 / B 半 / 动层），共享同一 BoxGeometry
+  const bodyGeo = new THREE.BoxGeometry(ORDER, ORDER, ORDER);
+  uni.bodyMain = new THREE.Mesh(bodyGeo, uniBodyMaterial());
+  uni.bodyB = new THREE.Mesh(bodyGeo, uniBodyMaterial());
+  uni.bodyMoving = new THREE.Mesh(bodyGeo, uniBodyMaterial());
+  uni.bodyB.visible = false;
+  uni.bodyMoving.visible = false;
+  unifiedGroup.add(uni.bodyMain, uni.bodyB, uni.bodyMoving);
+
+  // 旧的分块网格保留在 cubies[] 里继续承担逻辑职责，但不再参与渲染
+  for (const c of cubies) c.visible = false;
+
+  uni.ready = true;
+  updateUnifiedColors();
+}
+
+// 图案 = 顶点色，唯一来源是当前颜色矩阵 _matrix[fi][cell]
+function updateUnifiedColors() {
+  if (!uni.ready) return;
+  const arr = uni.colorAttr.array, c = new THREE.Color();
+  for (const s of uni.stickerInfo) {
+    const col = (_matrix && _matrix[s.fi]) ? _matrix[s.fi][s.cell] : null;
+    if (col == null || col < 0) { c.setRGB(1, 1, 1); }
+    else c.setHex(col);
+    for (let k = 0; k < 6; k++) {
+      const o = (s.v0 + k) * 3;
+      arr[o] = c.r; arr[o + 1] = c.g; arr[o + 2] = c.b;
+    }
+  }
+  uni.colorAttr.needsUpdate = true;
+  requestRender();
+}
+
+// 转动开始：置 aMove + 挂裁剪面临时切开本体（几何体不动）
+function unifiedRotStart(axis, layerCoord, moved) {
+  if (!uni.ready) return;
+  uni.aMove.fill(0);
+  for (const m of moved) {
+    const ci = (m && m.c) ? m.c.userData.idx : m.userData.idx;
+    if (ci == null) continue;
+    uni.aMove.fill(1, uni.cubieStart[ci], uni.cubieStart[ci] + uni.cubieCount[ci]);
+  }
+  uni.moveAttr.needsUpdate = true;
+
+  // 动层占据的平板：center = layerCoord/2，厚 1（cubie 边长）
+  const lo = layerCoord / 2 - 0.5, hi = layerCoord / 2 + 0.5;
+  uni.planeLo.set(new THREE.Vector3(-axis.x, -axis.y, -axis.z), lo);  // -u·x + lo >= 0
+  uni.planeHi.set(new THREE.Vector3(axis.x, axis.y, axis.z), -hi);    //  u·x - hi >= 0
+  uni.bodyMain.material.clippingPlanes = [uni.planeLo];
+  uni.bodyB.material.clippingPlanes = [uni.planeHi];
+  uni.bodyMoving.material.clippingPlanes = [uni.planeLo, uni.planeHi];
+  uni.bodyB.visible = true;
+  uni.bodyMoving.visible = true;
+  uni.uAxis.value.copy(axis);
+  uni.uAngle.value = 0;
+}
+
+// 转动结束：一切复位（几何体从头到尾没动过），只重写图案
+function unifiedRotEnd() {
+  if (!uni.ready) return;
+  uni.aMove.fill(0);
+  uni.moveAttr.needsUpdate = true;
+  uni.bodyMain.material.clippingPlanes = null;
+  uni.bodyB.visible = false;
+  uni.bodyMoving.visible = false;
+  uni.bodyMoving.quaternion.identity();
+  uni.uAngle.value = 0;
+  updateUnifiedColors();
+}
+
+// 面上连续点 -> 格子下标（颜色矩阵用的是 cubie 中心的格点坐标，这里对连续交点取整到最近格）
+function cubeCellAt(fi, px, py, pz) {
+  const maxI = ORDER - 1, id = (v) => (v + maxI) / 2;
+  let r, c;
+  switch (fi) {
+    case 0: r = id(-py); c = id(pz); break;   // +X
+    case 1: r = id(-py); c = id(-pz); break;  // -X
+    case 2: r = id(-pz); c = id(px); break;   // +Y
+    case 3: r = id(pz);  c = id(px); break;   // -Y
+    case 4: r = id(-py); c = id(px); break;   // +Z
+    case 5: r = id(py);  c = id(px); break;   // -Z
+    default: return -1;
+  }
+  const cl = (v) => Math.max(0, Math.min(ORDER - 1, Math.round(v)));
+  return cl(r) * ORDER + cl(c);
+}
+
+// 当前哪个 cubie 的贴纸占据格子 (fi, cell)（与 cubeWriteSticker 同一套 (面,槽) 判定，保证一致）
+function unifiedCubieAtCell(fi, cell) {
+  const n = new THREE.Vector3(), co = new THREE.Vector3();
+  for (const c of cubies) {
+    co.copy(c.position).multiplyScalar(2);
+    for (const ch of c.children) {
+      if (!ch.userData.isSticker) continue;
+      n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
+      if (cubeFaceIndex(n) !== fi) continue;
+      if (cubeCellOf(fi, co.x, co.y, co.z) === cell) return c;
+    }
+  }
+  return null;
+}
+
+// 命中合并网格 -> cubie：优先用贴纸三角形反查格子；打在本体（黑色边框）上时按交点取整到格子
+function unifiedCubieAtHit(hit) {
+  let fi = -1, cell = -1;
+  if (hit.object === uni.stickerMesh && hit.faceIndex != null) {
+    const s = uni.stickerInfo[Math.floor(hit.faceIndex / 2)]; // 每片贴纸 = 2 个三角形
+    if (s) { fi = s.fi; cell = s.cell; }
+  }
+  if (fi < 0 && hit.face && hit.face.normal) {
+    const f = cubeFaceIndex(hit.face.normal);
+    if (f >= 0) {
+      const p = unifiedGroup.worldToLocal(hit.point.clone()).multiplyScalar(2);
+      fi = f; cell = cubeCellAt(f, p.x, p.y, p.z);
+    }
+  }
+  if (fi < 0 || cell < 0) return null;
+  return unifiedCubieAtCell(fi, cell);
+}
+
 // ---------- 立方体：颜色矩阵存档 / reader（紧凑、不重放历史、转动与撤销均正确）----------
 // 立方体：由贴纸世界法线判定所属面（±X/±Y/±Z），供转动时归类贴纸颜色等使用。
 function cubeFaceIndex(v) {
@@ -1651,6 +1904,7 @@ function cubePaintFromMatrix(M) {
       if (ch.material && ch.material.color) ch.material.color.set(col);
     }
   }
+  updateUnifiedColors(); // 统一渲染层：按恢复出的矩阵重写顶点色
   return true;
 }
 let MEGA_FACE_CELLS = [];
@@ -1877,7 +2131,8 @@ function repaintSolved() {
       else ch.material = megaMat(col);
     }
   }
-  rebuildMatrix(); // 复原重涂改变全贴纸颜色，刷新内存颜色矩阵
+  rebuildMatrix();   // 复原重涂改变全贴纸颜色，刷新内存颜色矩阵
+  updateUnifiedColors(); // 统一渲染层：按复原色重写顶点色
 }
 
 // ---------- 五魔方：正十二面体几何构造 ----------
@@ -2769,6 +3024,7 @@ function buildPuzzle() {
     // 规范位姿表 / 旋转群依赖当前 cubies 与全局变量，换挂后重算（开销极小）
     buildCanonTable();
     buildOrientationGroup();
+    buildUnified(); // 统一渲染层：换挂几何后重新装配（本体 + 合并贴纸）
     return;
   }
   // 全新构建（同 setMode / setOrder / 配色切换 / 首次访问）
@@ -2784,6 +3040,7 @@ function buildPuzzle() {
   buildCanonTable();
   buildOrientationGroup();
   rebuildMatrix(); // 构建后刷新内存颜色矩阵（与新建 cubies / 当前 MODE 一致）
+  buildUnified();  // 统一渲染层：按新 cubies 装配本体 + 合并贴纸几何
   // 登记进缓存（几何 + 模式全局变量；颜色矩阵/历史由 applyModeState 末尾的 cacheCurrentMode 补全）
   const e = modeBuilds[sig] || (modeBuilds[sig] = { sig });
   cacheOnlyOnePerMode(sig); // 每模式仅保留当前配置的一份缓存（删除同模式其它阶数/配色）
@@ -3121,6 +3378,14 @@ function setPointer(e) {
 
 function getIntersect() {
   raycaster.setFromCamera(pointer, camera);
+  if (UNIFIED && uni.ready) {
+    // 统一渲染层：几何只有「合并贴纸网格 + 本体」，命中后反查格子 → 当前占据该格的 cubie
+    const hits = raycaster.intersectObjects([uni.stickerMesh, uni.bodyMain], false);
+    if (!hits.length) return null;
+    const cubie = unifiedCubieAtHit(hits[0]);
+    if (!cubie) return null;
+    return { point: hits[0].point.clone(), cubie, object: hits[0].object };
+  }
   const hits = raycaster.intersectObjects(cubies, true);
   if (!hits.length) return null;
   const hit = hits[0];
@@ -3645,6 +3910,7 @@ function startLayerRotation(axis, layerCoord, sign, record = true) {
     c, pos0: c.position.clone(), quat0: c.quaternion.clone()
   }));
   anim = { axis: axis.clone(), moved, angle: 0, target: targetAngle };
+  unifiedRotStart(axis, layerCoord, moved); // 统一渲染层：置 aMove + 挂裁剪面临时切开本体
 }
 
 function finishRotation() {
@@ -3657,6 +3923,7 @@ function finishRotation() {
     snapToCanon(m.c); // 吸附回规范位姿，消除浮点累计误差（防体素漂移）
   }
   updateMatrixForMoved(anim.moved); // 增量更新颜色矩阵：仅旋转层
+  unifiedRotEnd();                  // 统一渲染层：复位裁剪面与 aMove，按新矩阵重写图案
   isRotating = false;
   anim = null;
   const solved = checkSolved();
@@ -3696,6 +3963,10 @@ function animate() {
       m.c.quaternion.copy(m.quat0).premultiply(_qAnim);
     }
     if (done) finishRotation(); // 内部清空 anim，故用 wasActive 判定本帧是否需渲染末帧
+    else if (uni.ready) {       // 统一渲染层：只改 uniform 与动层本体朝向，不重建任何几何
+      uni.uAngle.value = anim.angle;
+      uni.bodyMoving.quaternion.setFromAxisAngle(anim.axis, anim.angle);
+    }
   }
   // 空闲（无动画且画面无变化）时跳过渲染；心跳兜底确保漏接变更点时最多 1 秒自愈
   const heartbeat = (now - _lastRenderTime) >= RENDER_HEARTBEAT_MS;
@@ -3799,6 +4070,7 @@ function waitRotate(axis, layer, sign, cb) {
     snapToCanon(c);        // 吸附回规范位姿，消除浮点累计误差（打乱/复原/恢复批量转动同样受益）
   }
   updateMatrixForMoved(moved); // 增量更新颜色矩阵：打乱/复原形如旋转层
+  updateUnifiedColors();       // 统一渲染层：无动画直改场景，按新矩阵重写顶点色
   if (cb) setTimeout(cb, 30);
   requestRender(); // 立即旋转（无动画）改了场景，需主动请求重绘（打乱/复原批量转动）
 }
