@@ -400,10 +400,10 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   </ul>
 
   <!-- ============ 15 ============ -->
-  <h2 class="sec" id="debug">15. Bug 与调试经验汇总（v1.2.28–v1.2.33）</h2>
+  <h2 class="sec" id="debug">15. Bug 与调试经验汇总（v1.2.28–v1.2.34）</h2>
   <p>近期一轮迭代集中暴露了三类「视觉 / 交互」类 bug，根因多偏「参数语义」与「渲染触发」而非算法；记录于此供后续维护者避坑。</p>
 
-  <h3>15.1 贴纸黑边：固定距离内缩必须随阶数缩放（v1.2.28 / v1.2.31 → v1.2.33 修正）</h3>
+  <h3>15.1 贴纸黑边：固定距离内缩必须随阶数缩放（v1.2.28 / v1.2.31 修正）</h3>
   <div class="warn"><span class="tag v">现象</span> 三模式贴纸黑边宽度不一致：立方体 <code>0.86</code>、金字塔 <code>0.82</code>、五魔 <code>0.88</code>（且为<strong>按比例</strong>内缩）。五魔中心五边形面片最大，按比例内缩后其黑边比边缘贴纸宽约 1.7–2.5 倍，观感割裂。把五魔改成「固定世界距离内缩」（<code>MEGA_STICKER_GAP=0.055</code>）后，低阶正常，但<strong>高阶五魔（面片极小）黑线吞没贴纸</strong>，几乎只剩黑线。</div>
   <div class="warn"><span class="tag v">根因</span> 固定世界距离的内缩量，在其作用面片的尺寸<strong>随阶数变化</strong>时不会自适应：高阶面片缩到 0.05 量级，0.055 的 gap 直接盖过贴纸本身。</div>
   <div class="warn"><span class="tag v">修复</span> ① 立方体 / 金字塔统一为 <code>0.93</code>（占面 93%、留 7% 细线）；② 五魔保持固定距离内缩，但 gap 改为 <code>BASE * 3 / ORDER</code>（3 阶用基准 0.055，6 阶 0.0275，10 阶 0.0165）。</div>
@@ -415,15 +415,21 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <div class="warn"><span class="tag v">调试关键</span> 这类「卡顿」<strong>不是 rebuild 慢，而是没触发重绘</strong>。定位技巧：① 临时把 <code>RENDER_HEARTBEAT_MS</code> 设为 <code>0</code>，若操作后画面长时间不刷新，说明漏接了 <code>requestRender</code>；② 在可疑操作处加日志看 <code>renderer.render</code> 是否真的被调用。误判为「性能差」会引导去优化重建，方向全错。</div>
   <div class="warn"><span class="tag v">修复</span> 在 <code>buildPuzzle()</code> 两条路径末尾各补一次 <code>requestRender()</code>，覆盖全部重建入口（渲染延迟到下一帧，下一帧即带着新几何 + 新相机重绘）。</div>
 
-  <h3>15.3 低端机切模式 / 换色更卡（v1.2.32，feature/unified-body）</h3>
+  <h3>15.3 低端机切模式 / 换色更卡（v1.2.32；feature/unified-body 分支早期工作，主线成果见 15.4）</h3>
   <div class="warn"><span class="tag v">现象</span> 低端设备上模式切换、五魔换 6/12 色延迟比「最早历史重建版本」还严重。</div>
   <div class="warn"><span class="tag v">根因</span> ① 立方体统一渲染层每次进 cube 都 <code>new</code> 带 <code>onBeforeCompile</code> 的贴纸材质 + 3 个 <code>MeshStandardMaterial</code>，低端 GPU 每次重编译 shader；② 五魔换配色走整段 <code>buildMegaminx</code> 重建（含最贵的「面采样 + 凸包切块 + 反推块」），但换配色<strong>只改颜色、几何完全不变</strong>。</div>
   <div class="warn"><span class="tag v">修复 / 经验</span> 切换与换配色要区分「几何」与「配色」：几何（与配色无关）应<strong>缓存复用</strong>。立方体贴纸 / 本体材质改为单例复用，消除反复编译；五魔几何按阶数缓存（<code>megaGeoCache</code>），换 6/12 色只重跑「第二遍」建 Mesh。经验：任何「换皮不换骨」的操作，都该只动颜色、别碰几何。</div>
+
+  <h3>15.4 统一层（Unified Body）轻量渲染推广到五魔方 / 金字塔（v1.2.34，feature/unified-body 主线）</h3>
+  <div class="warn"><span class="tag v">现象 / 目标</span> 原统一层（<code>?unified=1</code> 开启的「单本体壳 + 合并贴纸」路径）仅为立方体可用；五魔方 / 金字塔在统一路径下仍退化回「逐 cubie 分散网格」渲染，draw call 与几何体数量随阶数暴涨。</div>
+  <div class="warn"><span class="tag v">修复 / 成果</span> 将统一层的「本体几何 + 合并贴纸几何」构造推广到 mega / pyra：两者在 <code>?unified=1</code> 下同样走单壳 + 合并贴纸，复用立方体统一层既有的材质单例（<code>uniStickerMaterial</code> / <code>uniBodyMaterial</code>）与几何按阶数缓存等低端机优化。实测切换后 <code>drawCalls=2</code>、<code>geometries=2</code>、<code>cubeGroup</code> 下无分散 cubie（普通层为几十~上百个 Mesh），渲染开销与几何体数量降至最低。转动 / 判定 / 复原逻辑不变。统一层目前为可选路径（<code>?unified=1</code>），非默认。</div>
+  <div class="warn"><span class="tag v">验证手段</span> 在 Edge（SwiftShader 软渲染）下读取场景 group 的 Mesh 计数与 <code>renderer.info</code>：统一层 <code>drawCalls=2 / geometries=2 / cubeGroup 无分散 cubie</code>，普通层为几十~上百——用数字而非截图判断，避免把「合并贴纸网格」误读成「分散块」。</div>
 
   <!-- ============ 16 ============ -->
   <h2 class="sec" id="changelog">16. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>1.2.34</code></td><td><strong>统一层（Unified Body）轻量渲染推广至五魔方 / 金字塔</strong>：<code>?unified=1</code> 的「单本体壳 + 合并贴纸」路径由仅立方体可用，扩展为 cube / mega / pyra 三模式通用，复用立方体统一层的材质单例与几何按阶数缓存等低端机优化；实测 mega / pyra 切换后 <code>drawCalls=2</code>、<code>geometries=2</code>、<code>cubeGroup</code> 下无分散 cubie（普通层为几十~上百个 Mesh），渲染开销与几何体数量降至最低。转动 / 判定 / 复原逻辑不变（详见 15.4）。</td></tr>
     <tr><td><code>1.2.33</code></td><td><strong>修复切换 / 换色 / 换模式「卡顿约 1 秒」</strong>：根因为脏标记机制下 <code>buildPuzzle()</code> 两条路径（缓存换挂 / 全新重建）均漏调 <code>requestRender()</code>，画面只能等 <code>RENDER_HEARTBEAT_MS=1000</code> 心跳兜底。于 <code>buildPuzzle()</code> 两路径末尾各补一次 <code>requestRender()</code>，覆盖阶数 / 配色 / 模式三种切换（详见 15.2）。</td></tr>
     <tr><td><code>1.2.32</code></td><td><strong>切换 / 换配色低端机专项优化</strong>：① 立方体统一渲染层贴纸 / 本体材质改为单例复用，不再每次进 cube 重编译 shader；② 五魔方几何（与配色无关）按阶数缓存，换 6/12 色只重跑「第二遍」建 Mesh（详见 15.3）。</td></tr>
     <tr><td><code>1.2.31</code></td><td>金字塔贴纸缝宽对齐立方体 / 五魔方：<code>PYRA_STICKER_INSET</code> 0.88→0.93，三模式黑边统一为同款细线（详见 15.1）。</td></tr>
