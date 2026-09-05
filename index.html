@@ -1700,8 +1700,10 @@ function cubeDetermineMesh(faceNormal, drag3D, p, picked) {
     const perp = Math.abs(cand.dot(bestE));
     if (perp < bestPerp) { bestPerp = perp; axis = cand; }
   }
-  // sign：让贴纸绕 axis 转时切向跟随 drag3D（待 headless 验证，必要时翻转）
-  const tangent = new THREE.Vector3().crossVectors(axis, bestE).normalize();
+  // sign：贴纸绕 axis 转时，其切向速度 = axis × r（r=贴纸中心相对体心向量）；
+  // 让该切向与 drag3D 同向则 sign=+1。原实现用"最平行边"算切向，而该边⊥drag，
+  // 导致 dot 恒为 0、sign 永远 +1（无法反向转层），已修正。
+  const tangent = new THREE.Vector3().crossVectors(axis, picked.position).normalize();
   const sign = (drag3D.dot(tangent) >= 0) ? 1 : -1;
   const layerCoord = Math.round(2 * picked.position.dot(axis));
   return { axis: axis.clone(), sign, layerCoord, valid: true, picked };
