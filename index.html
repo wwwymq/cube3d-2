@@ -1510,6 +1510,7 @@ const MEGA_SCHEME = {
 let MEGA_SCHEME_NAME = 'six';
 let MEGA_FACE_COLOR = new Array(12).fill(0xffffff); // 面索引 → 贴纸色（buildMegaminx 内按方案填充）
 let COLOR_NAME_BY_FACE = MEGA_FACE_COLOR.map(h => HEX_NAME[h] || '?');
+const megaGeoCache = Object.create(null); // 按阶数缓存五魔方几何（与配色无关，换 6/12 色只重跑第二遍建 Mesh）
 // 「中间的」块（面内部固定块、中央芯）统一涂灰：只作填充外观，不参与转动判定
 const MEGA_GREY = 0x6f7480;
 let MEGA_NORMALS = [];     // 12 个面法线（空间中固定，单位向量）
@@ -1662,14 +1663,17 @@ if (aMove > 0.5) objectNormal = uniRotAxis(uAxis, cos(uAngle), sin(uAngle)) * ob
       .replace('#include <begin_vertex>', `#include <begin_vertex>
 if (aMove > 0.5) transformed = uniRotAxis(uAxis, cos(uAngle), sin(uAngle)) * transformed;`);
   };
+  uniStickerMaterial._cache = m;
   return m;
 }
 
 // 本体材质：黑色、双面（裁剪面不封盖，双面让内腔背面也呈黑色，视觉上等于「封盖」）
-function uniBodyMaterial() {
-  return new THREE.MeshStandardMaterial({
+function uniBodyMaterial(slot) {
+  uniBodyMaterial._c = uniBodyMaterial._c || [null, null, null];
+  if (!uniBodyMaterial._c[slot]) uniBodyMaterial._c[slot] = new THREE.MeshStandardMaterial({
     color: INNER, roughness: 0.6, metalness: 0.05, side: THREE.DoubleSide
   });
+  return uniBodyMaterial._c[slot];
 }
 
 function disposeUnified() {
@@ -2351,14 +2355,61 @@ function computeMegaFaceColors() {
   }
   COLOR_NAME_BY_FACE = MEGA_FACE_COLOR.map(h => HEX_NAME[h] || '?');
 }
+// 贴纸内缩：对凸多边形做真正的「平行内缩」—— 每条边沿内法线整体平移固定距离 d，
+// 新顶点取相邻两条平移后直线的交点。这样任意相邻两贴纸的黑缝恒为 2*d，与块的形状无关。
+// ⚠ 不能用「顶点朝面心方向退 d」近似：那样边的实际后退量是 d*cos(π/n)，
+//   三角形只退 0.5d、五边形退 0.809d，缝宽仍会随块形状差出约 1.6 倍。
+// （定义为模块级函数，避免被「几何缓存」分支跳过后在第二遍里不可用。）
+function erodePolygon(pts, n, d) {
+  const p = pts.slice();
+  const fc = new THREE.Vector3();
+  for (const q of p) fc.add(q);
+  fc.multiplyScalar(1 / p.length);
+  if (p.length >= 3) {
+    const e0 = p[1].clone().sub(p[0]), e1 = p[2].clone().sub(p[0]);
+    if (e0.clone().cross(e1).dot(n) < 0) p.reverse();
+  }
+  const N = p.length, m = [], rhs = [];
+  for (let i = 0; i < N; i++) {
+    const e = p[(i + 1) % N].clone().sub(p[i]);
+    if (e.lengthSq() < 1e-16) { m.push(null); rhs.push(0); continue; }
+    e.normalize();
+    const mi = n.clone().cross(e).normalize();
+    m.push(mi);
+    rhs.push(p[i].dot(mi) + d);
+  }
+  const planeD = fc.dot(n);
+  const out = [];
+  const A = new THREE.Matrix3(), Ai = new THREE.Matrix3(), b = new THREE.Vector3();
+  for (let i = 0; i < N; i++) {
+    const a = m[(i - 1 + N) % N], bb = m[i];
+    if (!a || !bb) { out.push(p[i].clone().addScaledVector(n, MEGA_STICKER_LIFT)); continue; }
+    A.set(a.x, a.y, a.z, bb.x, bb.y, bb.z, n.x, n.y, n.z);
+    Ai.copy(A).invert();
+    b.set(rhs[(i - 1 + N) % N], rhs[i], planeD);
+    out.push(b.applyMatrix3(Ai).addScaledVector(n, MEGA_STICKER_LIFT).clone());
+  }
+  return out;
+}
+
 function buildMegaminx() {
-  const { faces, VV, adj } = makeDodecahedron();
-  MEGA_NORMALS = faces.map(f => f.n.clone());
-  MEGA_FACE_CENTER = faces.map(f => f.center.clone().multiplyScalar(MEGA_SCALE));
-  computeMegaFaceColors();
+  let faces, VV, adj, prepared, rIn, delta, K, t, axes;
+  const _mg = megaGeoCache[MEGA_ORDER];
+  if (_mg) {
+    faces = _mg.faces; VV = _mg.VV; adj = _mg.adj; prepared = _mg.prepared;
+    rIn = _mg.rIn; delta = _mg.delta; K = _mg.K; t = _mg.t; axes = _mg.axes;
+    MEGA_NORMALS = _mg.MEGA_NORMALS; MEGA_FACE_CENTER = _mg.MEGA_FACE_CENTER;
+    MEGA_RIN = _mg.MEGA_RIN; MEGA_DELTA = _mg.MEGA_DELTA; MEGA_K = _mg.MEGA_K;
+    MEGA_T = _mg.MEGA_T; MEGA_AXES = _mg.MEGA_AXES; MEGA_FACE_AXIS = _mg.MEGA_FACE_AXIS;
+    MEGA_ERODE = _mg.MEGA_ERODE;
+  } else {
+    ({ faces, VV, adj } = makeDodecahedron());
+    MEGA_NORMALS = faces.map(f => f.n.clone());
+    MEGA_FACE_CENTER = faces.map(f => f.center.clone().multiplyScalar(MEGA_SCALE));
+
 
   // 6 根转轴：12 个面法线两两反向配对
-  const axes = [];
+  axes = [];
   const paired = new Set();
   for (let i = 0; i < faces.length; i++) {
     if (paired.has(i)) continue;
@@ -2385,9 +2436,9 @@ function buildMegaminx() {
     for (const nb of adj[ordered[0]]) if (!oset.has(nb)) { vp = VV[nb]; break; } // 立体棱邻居（不在本面顶点集内）
     return rIn - axes[a].u.dot(vp) * MEGA_SCALE; // 顶点未缩放，需与 rIn 同尺度
   }
-  const delta = axisDelta(0);                       // 六轴几何对称，取一根即可
+  delta = axisDelta(0);                       // 六轴几何对称，取一根即可
   const K = Math.max(1, Math.floor(MEGA_ORDER / 2));// 每端外层数 = 决定块数
-  const t = [];                                     // t[m] = 第 m 刀位置，t[0] = 外壳面
+  t = [];                                     // t[m] = 第 m 刀位置，t[0] = 外壳面
   for (let m = 0; m <= K; m++) t.push(rIn - delta * m / MEGA_ORDER);
   MEGA_LAYER_DOT = 0.70;                            // 兜底用的余弦阈值（coords 是单位向量）
   // 缓存层结构，供 megaSlabOf 与层判定复用
@@ -2480,7 +2531,7 @@ function buildMegaminx() {
   };
 
   // ---- 第一遍：算多面体与外表面多边形（未内缩），并收集贴纸尺寸 ----
-  const prepared = [], radii = [];
+  prepared = [], radii = [];
   for (const k of tuples) {
     // 灰块 = 偶数阶：正中心五边形 + 所有「至少 4 根轴在中央、且不是角块」的块。
     // 2 阶：中心 1 + 5 个三角形棱块 = 6 块/面；
@@ -2558,6 +2609,13 @@ function buildMegaminx() {
   radii.sort((a, b) => a - b);
   const rChar = radii.length ? radii[Math.floor(radii.length * 0.1)] : 0;
   MEGA_ERODE = Math.min(rChar * MEGA_STICKER_GAP, rChar * 0.45);
+    megaGeoCache[MEGA_ORDER] = {
+      faces, VV, adj, prepared, rIn, delta, K, t, axes,
+      MEGA_NORMALS, MEGA_FACE_CENTER, MEGA_RIN, MEGA_DELTA, MEGA_K, MEGA_T, MEGA_AXES, MEGA_FACE_AXIS, MEGA_ERODE
+    };
+    for (const k in megaGeoCache) if (k != MEGA_ORDER) delete megaGeoCache[k];
+  }
+  computeMegaFaceColors();
 
   // ---- 第二遍：按统一步长内缩并建 Mesh ----
   for (const P of prepared) {
