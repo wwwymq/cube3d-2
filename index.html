@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.25" name="app-version">
+<meta content="1.2.26" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -3109,6 +3109,7 @@ function setViz(on) {
 }
 window.addEventListener('keydown', (e) => {
   if (e.key === 'v' || e.key === 'V') { setViz(!VIZ); }
+  requestRender();
 });
 setViz(VIZ);
 
@@ -3205,9 +3206,11 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   }
   dragState.faceNormal = sn;
   dragState.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(sn, sp);
+  requestRender();
 }, true);
 
 renderer.domElement.addEventListener('pointermove', (e) => {
+  requestRender();
   if (e.pointerType === 'touch' && touchPoints.has(e.pointerId)) {
     touchPoints.set(e.pointerId, { x: e.clientX, y: e.clientY });
   }
@@ -3286,6 +3289,7 @@ function endPointer(e) {
   dragState.lastDet = null;
   resetFaceLabels(); // 复位面标签高亮
   if (VIZ) { clearViz(); showVizIdle(); } // 结束拖拽后清箭头并显示常驻提示
+  requestRender();
 }
 window.addEventListener('pointerup', endPointer);
 window.addEventListener('pointercancel', endPointer);
@@ -3295,6 +3299,7 @@ renderer.domElement.style.touchAction = 'none';
 renderer.domElement.addEventListener('wheel', (e) => {
   e.preventDefault();
   zoomView(1 + e.deltaY * 0.0012);
+  requestRender();
 }, { passive: false });
 
 // ---------- 计时 / 步数 / 操作记录 ----------
@@ -3660,6 +3665,8 @@ function finishRotation() {
 }
 
 // ---------- 主循环 ----------
+let needsRender = true;        // 脏标记：画面/相机有变化时才重绘，空闲帧跳过渲染（省 GPU/电量）
+function requestRender() { needsRender = true; }
 // 旋转动画时长（毫秒），与刷新率无关：高刷屏不再“过快”、低刷屏不再“拖沓”
 const ROT_MS = 90;
 const _qAnim = new THREE.Quaternion(); // 复用临时四元数，避免每帧 new 产生 GC 抖动
@@ -3670,7 +3677,8 @@ function animate() {
   let dt = _lastFrameT ? now - _lastFrameT : 16.7;
   _lastFrameT = now;
   if (dt > 100) dt = 100; // 后台标签页回到前台后防止单帧巨步
-  if (anim) {
+  const wasActive = !!anim;
+  if (wasActive) {
     const step = anim.target * (dt / ROT_MS);
     anim.angle += step;
     let done = false;
@@ -3682,10 +3690,14 @@ function animate() {
       m.c.position.copy(m.pos0).applyAxisAngle(anim.axis, anim.angle);
       m.c.quaternion.copy(m.quat0).premultiply(_qAnim);
     }
-    if (done) finishRotation();
+    if (done) finishRotation(); // 内部清空 anim，故用 wasActive 判定本帧是否需渲染末帧
   }
-  applyView(); // 维持自由视角姿态（取代 OrbitControls.update，避免极点万向锁）
-  renderer.render(scene, camera);
+  // 空闲（无动画且画面无变化）时跳过渲染
+  if (needsRender || wasActive) {
+    applyView();
+    renderer.render(scene, camera);
+    needsRender = false;
+  }
 }
 
 buildPuzzle(); // 默认构建三阶立方体
@@ -3781,6 +3793,7 @@ function waitRotate(axis, layer, sign, cb) {
   }
   updateMatrixForMoved(moved); // 增量更新颜色矩阵：打乱/复原形如旋转层
   if (cb) setTimeout(cb, 30);
+  requestRender(); // 立即旋转（无动画）改了场景，需主动请求重绘（打乱/复原批量转动）
 }
 
 document.getElementById('reset').addEventListener('click', () => {
@@ -3803,6 +3816,7 @@ document.getElementById('view').addEventListener('click', () => {
 
 document.getElementById('bgColor').addEventListener('input', (e) => {
   scene.background = new THREE.Color(e.target.value);
+  requestRender();
 });
 
 // ---------- 版本（阶数）切换 ----------
@@ -3946,6 +3960,7 @@ document.getElementById('modeSwitch').addEventListener('click', (e) => {
 window.addEventListener('resize', () => {
   renderer.setSize(app.clientWidth, app.clientHeight);
   fitCamera();
+  requestRender();
 });
 
 </script>
@@ -4117,6 +4132,7 @@ window.addEventListener('resize', () => {
 
   // 恢复「单个模式」的状态（调用方需保证 MODE 已是目标模式）
   function applyModeState(ms) {
+    requestRender(); // 恢复/重贴会改变场景与相机，主动请求重绘（启动早期或异步恢复时尤为必要）
     if (!ms) return false;
     try {
       if (!hasGlobals()) return false;
@@ -4277,7 +4293,10 @@ window.addEventListener('resize', () => {
   if (bgEl2) bgEl2.addEventListener('input', saveSoon);
   // 关闭 / 隐藏页面时立即保存
   window.addEventListener('pagehide', saveState);
-  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') saveState(); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') saveState();
+    else requestRender(); // 回到前台时画布可能被浏览器清空，主动请求重绘（脏标记下不会自动渲染）
+  });
   window.addEventListener('beforeunload', saveState);
 
   // 清除存档按钮：清空进度并恢复到当前模式的默认 3 阶已复原状态（保持五魔方/立方体模式与配色设置）
@@ -4370,7 +4389,7 @@ window.addEventListener('resize', () => {
   startupRestore();
   // 部分平台（如 App WebView）初始布局/安全区未就绪时画布不居中：资源加载完成、布局稳定后
   // 再按真实画布尺寸适配一次，并保持当前视角朝向（载入时已恢复的姿态不会被重置）。
-  window.addEventListener('load', function () { fitCamera(true); });
+  window.addEventListener('load', function () { fitCamera(true); requestRender(); });
   window.__rubikSave = saveState;
   window.__rubikRestore = restoreState;
   window.__rubikClearSave = clearSave;
