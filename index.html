@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.26" name="app-version">
+<meta content="1.2.27" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -3671,6 +3671,11 @@ function requestRender() { needsRender = true; }
 const ROT_MS = 90;
 const _qAnim = new THREE.Quaternion(); // 复用临时四元数，避免每帧 new 产生 GC 抖动
 let _lastFrameT = 0;
+// 心跳兜底：脏标记的失败模式是“某变更点漏接 requestRender → 画面永久冻结”。
+// 这里每隔 RENDER_HEARTBEAT_MS 强制重绘一次，把最坏情况从“永久”降级为“最多卡约 1 秒后自愈”，
+// 且空闲时每秒仅 1 帧，几乎零 GPU 开销，脏标记省电/省电的好处基本保留。
+const RENDER_HEARTBEAT_MS = 1000;
+let _lastRenderTime = 0;
 function animate() {
   requestAnimationFrame(animate);
   const now = performance.now();
@@ -3692,11 +3697,13 @@ function animate() {
     }
     if (done) finishRotation(); // 内部清空 anim，故用 wasActive 判定本帧是否需渲染末帧
   }
-  // 空闲（无动画且画面无变化）时跳过渲染
-  if (needsRender || wasActive) {
+  // 空闲（无动画且画面无变化）时跳过渲染；心跳兜底确保漏接变更点时最多 1 秒自愈
+  const heartbeat = (now - _lastRenderTime) >= RENDER_HEARTBEAT_MS;
+  if (needsRender || wasActive || heartbeat) {
     applyView();
     renderer.render(scene, camera);
     needsRender = false;
+    _lastRenderTime = now;
   }
 }
 
