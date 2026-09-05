@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.35" name="app-version">
+<meta content="2.0.0" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -38,6 +38,28 @@
     width: 22px; height: 22px; border: none; background: none; padding: 0;
     cursor: pointer; border-radius: 6px; overflow: hidden;
   }
+  /* 灵敏度弹窗 */
+  .modal-mask {
+    display: none; position: fixed; inset: 0; z-index: 50;
+    background: rgba(0,0,0,.45); backdrop-filter: blur(2px);
+    align-items: center; justify-content: center;
+  }
+  .modal-mask.show { display: flex; }
+  .modal {
+    width: min(340px, calc(100% - 32px)); padding: 16px 18px;
+    border-radius: 14px; background: rgba(20,23,46,.96);
+    border: 1px solid rgba(255,255,255,.10); color: #e8ecff;
+    font: 13px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    box-shadow: 0 12px 40px rgba(0,0,0,.45);
+  }
+  .modal h3 { margin: 0 0 4px; font-size: 15px; }
+  .modal .sub { margin: 0 0 14px; color: #9aa6d6; font-size: 12px; }
+  .modal .row { display: flex; align-items: center; gap: 10px; margin: 12px 0 6px; }
+  .modal input[type="range"] { flex: 1 1 auto; accent-color: #5b6cff; }
+  .modal .val { min-width: 56px; text-align: right; font-variant-numeric: tabular-nums; color: #8af; font-weight: 700; }
+  .modal .tip { color: #9aa6d6; font-size: 12px; margin: 8px 0 14px; }
+  .modal .acts { display: flex; gap: 8px; justify-content: flex-end; }
+  .modal .acts .btn { flex: 0 0 auto; min-width: 72px; }
 
   .topbar {
     position: relative; order: 1; width: 100%; z-index: 10;
@@ -219,9 +241,25 @@
   <button class="btn" id="scramble">打乱</button>
   <button class="btn ghost" id="reset">复原</button><button class="btn ghost" id="clearSave" title="清除已保存的进度，下次打开回到初始">清除存档</button>
   <button class="btn ghost" id="view" title="重置视角并适配屏幕">重置视角</button>
+  <button class="btn ghost" id="sensBtn" title="统一调节三种模式的拖拽灵敏度">灵敏度</button>
   <label class="btn ghost bg-pick" title="背景颜色">背景
     <input id="bgColor" type="color" value="#1a1a2e">
   </label>
+</div>
+<div class="modal-mask" id="sensMask">
+  <div class="modal" role="dialog" aria-modal="true" aria-label="拖拽灵敏度">
+    <h3>拖拽灵敏度</h3>
+    <p class="sub">统一调节 立方体 / 五魔方 / 金字塔 的转层触发（对应屏幕拖拽距离）</p>
+    <div class="row">
+      <input type="range" id="sensRange" min="0.3" max="3" step="0.05" value="1">
+      <span class="val" id="sensVal">×1.00</span>
+    </div>
+    <p class="tip">数值越大越灵敏（拖一点点就转层）；越小越稳重（需拖更远）。立方体已按阶数归一，各阶手感一致。</p>
+    <div class="acts">
+      <button class="btn ghost" id="sensReset">默认</button>
+      <button class="btn" id="sensDone">完成</button>
+    </div>
+  </div>
 </div><!-- UMD 全局版 three.js：不依赖 importmap，兼容 iOS 全版本（含 <16.4） -->
 <script>
 
@@ -1431,7 +1469,17 @@ function makeMaterials(stickers) {
 }
 
 const CELL = 1.0;              // 单个小方块边长（世界单位），与坐标步长一致避免层间缝隙
-const DRAG_THRESHOLD = CELL;   // 触发旋转所需的最小拖拽距离（超过一个方块）
+const DRAG_THRESHOLD = 1/6;    // 立方体拖拽判定系数：实际阈值=ORDER*本值，使相同屏幕拖拽距离在任意阶数都触发转层（ORDER=3 时≈0.5）
+// 灵敏度系数（全局，默认 1）：越大越灵敏(所需屏幕拖拽越短)。实际阈值 = base/DRAG_SENS。
+// 持久化到独立 localStorage 键（AppInventor WebView 下 localStorage 可能不可用，try 兜底为 1）。
+let DRAG_SENS = 1.0;
+(function loadDragSens() {
+  try {
+    const v = parseFloat(localStorage.getItem('cube_drag_sens'));
+    if (isFinite(v) && v >= 0.3 && v <= 3) DRAG_SENS = v;
+  } catch (e) {}
+})();
+function saveDragSens() { try { localStorage.setItem('cube_drag_sens', String(DRAG_SENS)); } catch (e) {} }
 const cubieGeo = new THREE.BoxGeometry(CELL, CELL, CELL);
 const stickerGeo = new THREE.PlaneGeometry(0.93 * CELL, 0.93 * CELL);
 const cubies = [];        // 所有小方块
@@ -1473,7 +1521,7 @@ const MEGA_SHRINK = 1.0;           // 不收缩：块间正好贴合、无黑色
 // 0.055 约为其 0.73 倍。直接用 0.12 会让缝宽整体变宽 40~80%。
 const MEGA_STICKER_GAP = 0.055;    // 内缩距离 = 该阶「特征贴纸半径」× 此系数（值越小缝越细）
 let MEGA_ERODE = 0;                // 本次构建实际采用的内缩距离（供自检 / 调试读取）
-const MEGA_STICKER_LIFT = 0.008;   // 贴纸沿法线抬起，避免与本体共面闪烁
+const MEGA_STICKER_LIFT = 0.003;   // 贴纸沿法线抬起，避免与本体共面闪烁（已调小使贴纸直接贴在多面体上）
 const MEGA_FACE_LABEL = ['A','B','C','D','E','F','G','H','I','J','K','L'];
 const HEX_NAME = {           // 颜色 hex → 中文名（用于 HUD 面标签）
   0xf5f5f5: '白', 0xffd600: '黄', 0xe53935: '红', 0xff6f00: '橙',
@@ -1545,76 +1593,13 @@ function megaSlabOf(x) {
 // 逻辑坐标 i∈[0,ORDER-1] 映射到居中世界坐标（保持单位步长，让三阶与原 -1/0/1 一致）
 function worldOf(i) { return i - (ORDER - 1) / 2; }
 
-// 构建（或重建）魔方；清空旧方块并生成 ORDER 阶
-function buildCube(order) {
-  ORDER = order;
-  for (const c of cubies) {
-    cubeGroup.remove(c);
-    c.traverse(o => { if (o.material && o.material.dispose) o.material.dispose(); });
-  }
-  cubies.length = 0;
-
-  const defs = stickerDefs();
-  const maxI = ORDER - 1;
-  for (let x = 0; x <= maxI; x++) {
-    for (let y = 0; y <= maxI; y++) {
-      for (let z = 0; z <= maxI; z++) {
-        const body = new THREE.Mesh(
-          cubieGeo,
-          new THREE.MeshStandardMaterial({ color: INNER, roughness: 0.6, metalness: 0.05 })
-        );
-        body.position.set(worldOf(x), worldOf(y), worldOf(z));
-        // 用对称整数坐标：3阶 {-1,0,1}，4阶 {-3,-1,1,3}，5阶 {-2,-1,0,1,2}
-        // 保证旋转后坐标仍在集合内，层过滤不会误判
-        const cx = 2 * x - maxI, cy = 2 * y - maxI, cz = 2 * z - maxI;
-        body.userData.coords = new THREE.Vector3(cx, cy, cz);
-        body.userData.initialCoords = new THREE.Vector3(cx, cy, cz);
-        body.userData.initialPos = body.position.clone();
-        body.userData.initialQuat = body.quaternion.clone();
-        body.userData.isCubie = true;
-
-        for (const s of defs) {
-          // 只给位于该面的外表面贴纸
-          const onFace =
-            (s.key === 'px' && x === maxI) || (s.key === 'nx' && x === 0) ||
-            (s.key === 'py' && y === maxI) || (s.key === 'ny' && y === 0) ||
-            (s.key === 'pz' && z === maxI) || (s.key === 'nz' && z === 0);
-          if (!onFace) continue;
-          const sticker = new THREE.Mesh(
-            stickerGeo,
-            // 纯漫反射(Lambert)：无 specular 高光。specular 不乘 albedo、而是直接在表面叠白光，
-            // 会把饱和色冲淡成奶白（黄/橙尤其明显），严重损害配色辨识度 —— 故改用无高光材质（v1.2.21）
-            new THREE.MeshLambertMaterial({
-              color: s.color,
-              polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
-            })
-          );
-          sticker.position.set(...s.pos);
-          sticker.rotation.set(...s.rot);
-          sticker.userData.isSticker = true;
-          sticker.userData.color = s.color;
-          sticker.userData.solvedColor = s.color;
-          sticker.userData.localNormal = new THREE.Vector3(
-            s.key === 'px' ? 1 : s.key === 'nx' ? -1 : 0,
-            s.key === 'py' ? 1 : s.key === 'ny' ? -1 : 0,
-            s.key === 'pz' ? 1 : s.key === 'nz' ? -1 : 0
-          );
-        body.add(sticker);
-      }
-
-      cubeGroup.add(body);
-      cubies.push(body);
-    }
-  }
-}
-}
 
 // ============ cube 纯 mesh 方案（?mesh=1：抛弃体素，正多边形壳 + 棱边等分点连线精确分割贴纸）============
 // 模型 = 一个整体黑色立方体壳（不随层转）+ 6×ORDER² 个独立贴纸 mesh（正多边形小片）。
 // 状态/判定 = 颜色矩阵 _matrix（贴纸格 → 颜色），与现状 cube 颜色矩阵模型一致。
 // 选层/转轴（平面相交选层）：转轴 = 体心→（与选中贴纸最平行边垂直的轴所对应的对面）心 射线 = 该轴；
 //   选层 = 过选中贴纸中心、⊥转轴的平面切到的同层贴纸；层号 = 选中贴纸中心沿转轴投影。
-let MESH_MODE = /[?&]mesh=1/.test(location.search);
+let MESH_MODE = true; // cubie 模式已移除：mesh 为唯一渲染路径
 let meshStickers = [];      // cube 纯 mesh 贴纸（一级对象，无 cubie）
 let meshShell = null;       // 正多边形外壳（整体，不随层转）
 let meshGroup = null;
@@ -1631,14 +1616,18 @@ const MESH_FACE_COLORS = [
 function buildCubeMesh(order) {
   ORDER = order;
   if (!meshGroup) { meshGroup = new THREE.Group(); scene.add(meshGroup); }
-  for (const s of meshStickers) { meshGroup.remove(s); s.geometry.dispose(); s.material.dispose(); }
+  for (const s of meshStickers) {
+    meshGroup.remove(s);
+    s.geometry.dispose(); s.material.dispose();
+    s.children.forEach(ch => { if (ch.geometry) ch.geometry.dispose(); if (ch.material) ch.material.dispose(); });
+  }
   meshStickers = [];
   if (meshShell) { meshGroup.remove(meshShell); meshShell.geometry.dispose(); meshShell.material.dispose(); meshShell = null; }
   // 外壳：整体黑色立方体，半尺寸 = (ORDER-1)/2 + 0.5 = ORDER/2；贴纸浮于表面 +0.5
   meshShell = new THREE.Mesh(new THREE.BoxGeometry(ORDER, ORDER, ORDER),
     new THREE.MeshLambertMaterial({ color: INNER }));
   meshGroup.add(meshShell);
-  const inset = 0.93, cellHalf = 0.5, lift = 0.5; // 格半宽0.5，贴纸浮于表面0.5
+  const inset = 0.93, cellHalf = 0.5, lift = 0.5; // 贴纸内缩留细黑缝(缝隙露出黑色外壳，即"黑边")；格半宽0.5，浮于表面0.5
   for (let fi = 0; fi < 6; fi++) {
     const n = MESH_FACE_NORMALS[fi];
     const { u, w } = faceBasis(n);
@@ -1646,18 +1635,21 @@ function buildCubeMesh(order) {
     for (let r = 0; r < ORDER; r++) {
       for (let c = 0; c < ORDER; c++) {
         // 棱边等分点连线：该面 [-1,1] 局部坐标被精确切成 ORDER×ORDER 格，再内缩 inset 得贴纸多边形
+        // 该格在面局部坐标 [-1,1] 内的范围：a 沿 u、由列 c 决定；b 沿 w、由行 r 决定
         const a0 = -1 + 2*c/ORDER, a1 = -1 + 2*(c+1)/ORDER;
         const b0 = -1 + 2*r/ORDER, b1 = -1 + 2*(r+1)/ORDER;
+        // 内缩 inset 后的贴纸多边形顶点（仍在面局部坐标）
         const ia0 = a0 + (a1-a0)*(1-inset)/2, ia1 = a1 - (a1-a0)*(1-inset)/2;
         const ib0 = b0 + (b1-b0)*(1-inset)/2, ib1 = b1 - (b1-b0)*(1-inset)/2;
-        // 格中心世界坐标（格宽=1，沿各轴 = worldOf）：mesh.position 即格中心 → 2*position 落标准对称坐标
-        const gu = worldOf(r), gw = worldOf(c);
+        // 该格中心（面局部坐标）与 面局部→世界 比例；格中心世界坐标 = n*H + u*worldOf(c) + w*worldOf(r)
+        const ac = (a0+a1)/2, bc = (b0+b1)/2;
+        const S = ORDER/2;                          // 面局部 [-1,1] 映射到世界 [-ORDER/2, ORDER/2]
         const center = n.clone().multiplyScalar((ORDER-1)/2)
-          .add(u.clone().multiplyScalar(gu)).add(w.clone().multiplyScalar(gw));
-        // 局部顶点（相对 center）：面内格多边形(×cellHalf) + 法线抬起 lift（贴在壳面）
+          .add(u.clone().multiplyScalar(worldOf(c))).add(w.clone().multiplyScalar(worldOf(r)));
+        // 局部顶点（相对 center）：以格中心为原点，面内格多边形(内缩 inset 后按 S 缩到世界) + 法线抬起 lift（贴在壳面）
         const facePts = [[ia0,ib0],[ia1,ib0],[ia1,ib1],[ia0,ib1]];
-        const local = facePts.map(([a,b]) => u.clone().multiplyScalar(a*cellHalf)
-          .add(w.clone().multiplyScalar(b*cellHalf)).add(n.clone().multiplyScalar(lift)));
+        const local = facePts.map(([a,b]) => u.clone().multiplyScalar((a-ac)*S)
+          .add(w.clone().multiplyScalar((b-bc)*S)).add(n.clone().multiplyScalar(lift)));
         const geo = new THREE.BufferGeometry().setFromPoints([
           local[0], local[1], local[2], local[0], local[2], local[3]
         ]);
@@ -1666,7 +1658,13 @@ function buildCubeMesh(order) {
           polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
         const sMesh = new THREE.Mesh(geo, mat);
         sMesh.position.copy(center);
-        // 纯面内边方向（用于“最平行边”判定，不含法线抬起分量）
+        // 满格黑色底衬：覆盖整格(含缝隙)，参与选择判定(射线命中后回溯到 sMesh)；
+        // 置于彩色贴纸之后(沿法线略低)，缝隙处由底衬承接，点击黑缝也能转到该层，同时保留真实黑缝外观。
+        const backLift = lift - 0.02;
+        const backPts = [[a0,b0],[a1,b0],[a1,b1],[a0,b1]].map(([a,b]) =>
+          u.clone().multiplyScalar((a-ac)*S).add(w.clone().multiplyScalar((b-bc)*S)).add(n.clone().multiplyScalar(backLift)));
+        sMesh.add(_meshStickerMesh(backPts, INNER));
+        // 纯面内边方向（用于"最平行边"判定，不含法线抬起分量）
         const faceEdges = [[ia0,ib0,ia1,ib0],[ia1,ib0,ia1,ib1],[ia1,ib1,ia0,ib1],[ia0,ib1,ia0,ib0]]
           .map(([e0,f0,e1,f1]) => u.clone().multiplyScalar((e1-e0)*cellHalf).add(w.clone().multiplyScalar((f1-f0)*cellHalf)));
         sMesh.userData = {
@@ -1718,11 +1716,38 @@ function buildMeshMega(order) {
   meshStickers = [];
   if (meshShell) { meshGroup.remove(meshShell); meshShell.geometry.dispose(); meshShell.material.dispose(); meshShell = null; }
 
-  meshShell = new THREE.Mesh(new THREE.DodecahedronGeometry(MEGA_RIN * 1.21),
+  // 黑色正多面体（外壳）半径：DodecahedronGeometry 的 radius 为外接球半径，其内切球半径≈0.7947*radius。
+  // 要让外壳面贴近贴纸面（贴纸 cell 中心半径≈MEGA_RIN），需 radius≈MEGA_RIN/0.7947≈1.258*MEGA_RIN。
+  // 取 1.25 使外壳内切球半径≈0.993*MEGA_RIN，刚好略小于贴纸面、缩小黑色正多面体与贴纸的距离且不穿模。
+  // 黑色正多面体（外壳）半径：DodecahedronGeometry 的 radius 为外接球半径，其内切球半径≈0.7947*radius。
+  // 让外壳内切面≈贴纸面（贴纸面≈MEGA_RIN + 抬升量）。取 1.258 → 内切球半径≈MEGA_RIN，使贴纸直接贴在多面体上、间隙极小且不穿模。
+  meshShell = new THREE.Mesh(new THREE.DodecahedronGeometry(MEGA_RIN * 1.258),
     new THREE.MeshLambertMaterial({ color: INNER }));
   meshGroup.add(meshShell);
 
-  const polyR = MEGA_RIN * 0.66 / MEGA_ORDER;   // 贴纸外接半径（按面尺度估算，留黑缝）
+  const polyR = MEGA_RIN * 0.40 / MEGA_ORDER;   // 贴纸外接半径（按格尺度估算，留黑缝防重叠）
+  // 标记每个面的“面心格”(中心五边形)：cell 中心距该面所有格中心的平均位置最近者。
+  // 面心格只显示、不参与层选择(点它改为拖拽视角)，故不加入 meshStickers、不加底衬。
+  const megaCenterCells = new Set();
+  {
+    const byFace = new Map();
+    for (const P of megaPrepared) for (const s of P.shell) {
+      if (!byFace.has(s.bi)) byFace.set(s.bi, []);
+      byFace.get(s.bi).push(s.fc.clone());
+    }
+    for (const [fi, arr] of byFace) {
+      const c = new THREE.Vector3();
+      for (const fc0 of arr) c.add(fc0);
+      c.multiplyScalar(1 / arr.length);
+      let best = null, bd = Infinity;
+      for (const P of megaPrepared) for (const s of P.shell) {
+        if (s.bi !== fi) continue;
+        const d = s.fc.distanceTo(c);
+        if (d < bd) { bd = d; best = s; }
+      }
+      if (best) megaCenterCells.add(best);
+    }
+  }
   // 直接遍历分区数据（prepared.shell），不再依赖 cubie 实体几何
   for (const P of megaPrepared) {
     for (const s of P.shell) {
@@ -1731,15 +1756,21 @@ function buildMeshMega(order) {
       const dir = fc.clone().normalize();
       let bi = -1, bd = -2;
       for (let i = 0; i < MEGA_FACE_CELLS[fi].length; i++) { const d = dir.dot(MEGA_FACE_CELLS[fi][i]); if (d > bd) { bd = d; bi = i; } }
-      let u = fc.clone().sub(MEGA_FACE_CENTER[fi]);
-      if (u.lengthSq() < 1e-9) { u = new THREE.Vector3(1, 0, 0); u.addScaledVector(n, -u.dot(n)); if (u.lengthSq() < 1e-9) u = new THREE.Vector3(0, 1, 0); }
-      u.normalize();
-      const w = new THREE.Vector3().crossVectors(n, u).normalize();
-      const pts = _meshFacePoly(u, w, n, polyR, 5, 0.02);
+      // 用真实格多边形做贴纸，再做平行内缩留出黑色缝隙
+      const eroded = erodePolygon(s.facePts, n, MEGA_ERODE);
+      const pts = eroded.map(p => p.clone().sub(fc).addScaledVector(n, 0.003));
       const sMesh = _meshStickerMesh(pts, col);
-      sMesh.position.copy(fc).addScaledVector(n, 0.02);
+      sMesh.position.copy(fc);
+      const isCenter = megaCenterCells.has(s);   // 面心格：仅显示，不参与层选择
+      if (!isCenter) {
+        // 满格黑色底衬(整 cell，含缝隙)：位于彩色贴纸之后(沿法线略低)，参与选择判定，
+        // 缝隙处由底衬承接 -> 点击黑缝也能转到该层，同时保留真实黑缝外观。
+        const fullPts = s.facePts.map(p => p.clone().sub(fc).addScaledVector(n, 0.002));
+        sMesh.add(_meshStickerMesh(fullPts, INNER));
+      }
       sMesh.userData = {
         isStickerMesh: true, faceIndex: fi, cell: bi, faceNormal: n.clone(),
+        isCenter: isCenter,   // 面心格：不参与层选择(点它拖拽视角)，但仍随所在层一起转
         initialCenter: fc.clone(), localNormal: n.clone(), localCenter: fc.clone(),
         color: col, solvedColor: col, normal: n.clone(),
         initialSlabs: megaSlabOf(fc).slice(),
@@ -1768,24 +1799,47 @@ function buildMeshPyra(order) {
   meshStickers = [];
   if (meshShell) { meshGroup.remove(meshShell); meshShell.geometry.dispose(); meshShell.material.dispose(); meshShell = null; }
 
-  meshShell = new THREE.Mesh(new THREE.TetrahedronGeometry(PYRA_SCALE * 0.96),
-    new THREE.MeshLambertMaterial({ color: INNER }));
+  // 外壳必须用与贴纸同一套顶点（PYRA_VERTS，已按"顶点0→+Y"刚性旋转），
+  // 否则 THREE.TetrahedronGeometry 的默认朝向与贴纸四面体会错位 → 内部黑块"姿态不对"。
+  const shellPts = [];
+  for (let i = 0; i < 4; i++) {
+    const vi = PYRA_FACES[i].vertIdx;
+    shellPts.push(
+      PYRA_VERTS[vi[0]].clone().multiplyScalar(PYRA_SCALE * 1.006),
+      PYRA_VERTS[vi[1]].clone().multiplyScalar(PYRA_SCALE * 1.006),
+      PYRA_VERTS[vi[2]].clone().multiplyScalar(PYRA_SCALE * 1.006)
+    );
+  }
+  const shellGeo = new THREE.BufferGeometry().setFromPoints(shellPts);
+  shellGeo.computeVertexNormals();
+  meshShell = new THREE.Mesh(shellGeo, new THREE.MeshLambertMaterial({ color: INNER, side: THREE.DoubleSide }));
   meshGroup.add(meshShell);
 
-  const polyR = (2 * Math.abs(PYRA_FACE_CENTER[0].length()) / PYRA_ORDER) * 0.9;
+  const polyR = (Math.abs(PYRA_FACE_CENTER[0].length()) / PYRA_ORDER) * 0.8;
+  // 按 pyra 格尺度算内缩量（与 mega 同法：取 10 分位半径 × 系数，留黑缝）
+  const radii = [];
+  for (const cell of pyraCellData) {
+    let r = 0; for (const p of cell.facePts) r = Math.max(r, p.distanceTo(cell.fc));
+    radii.push(r);
+  }
+  radii.sort((a, b) => a - b);
+  const rChar = radii.length ? radii[Math.floor(radii.length * 0.1)] : 0;
+  const pyraErode = Math.min(rChar * MEGA_STICKER_GAP, rChar * 0.45);
   // 直接遍历分区数据（pyraCellData），不再依赖 cubie 实体几何
   for (const cell of pyraCellData) {
     const fi = cell.fi, fc = cell.fc.clone(), n = cell.n.clone(), col = cell.color;
     const dir = fc.clone().normalize();
     let bi = -1, bd = -2;
     for (let i = 0; i < PYRA_FACE_CELLS[fi].length; i++) { const d = dir.dot(PYRA_FACE_CELLS[fi][i]); if (d > bd) { bd = d; bi = i; } }
-    let u = fc.clone().sub(PYRA_FACE_CENTER[fi]);
-    if (u.lengthSq() < 1e-9) { u = new THREE.Vector3(1, 0, 0); u.addScaledVector(n, -u.dot(n)); if (u.lengthSq() < 1e-9) u = new THREE.Vector3(0, 1, 0); }
-    u.normalize();
-    const w = new THREE.Vector3().crossVectors(n, u).normalize();
-    const pts = _meshFacePoly(u, w, n, polyR, 3, 0.02);
+    // 用真实格多边形做贴纸，再做平行内缩留出黑色缝隙
+    const eroded = erodePolygon(cell.facePts, n, pyraErode);
+    const pts = eroded.map(p => p.clone().sub(fc).addScaledVector(n, 0.003));
     const sMesh = _meshStickerMesh(pts, col);
-    sMesh.position.copy(fc).addScaledVector(n, 0.02);
+    sMesh.position.copy(fc);
+    // 满格黑色底衬(整 cell，含缝隙)：位于彩色贴纸之后(沿法线略低)，参与选择判定，
+    // 缝隙处由底衬承接 -> 点击黑缝也能转到该层，同时保留真实黑缝外观。
+    const fullPts = cell.facePts.map(p => p.clone().sub(fc).addScaledVector(n, 0.002));
+    sMesh.add(_meshStickerMesh(fullPts, INNER));
     sMesh.userData = {
       isStickerMesh: true, faceIndex: fi, cell: bi, faceNormal: n.clone(),
       initialCenter: fc.clone(), localNormal: n.clone(), localCenter: fc.clone(),
@@ -1809,27 +1863,43 @@ function buildMeshPyra(order) {
 function cubeDetermineMesh(faceNormal, drag3D, p, picked) {
   const axes = [new THREE.Vector3(1,0,0), new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,1)];
   const candidates = axes.filter(a => Math.abs(a.dot(faceNormal)) < 0.5); // 面内两轴
-  // 选中贴纸多边形上最平行 drag3D（已在面平面内）的边
+  // 候选滑移方向（面内）：t = 面法线 × 轴（用于可视化与打分）
+  const cand = candidates.map(a => {
+    const tangent = new THREE.Vector3().crossVectors(faceNormal, a).normalize();
+    return { axis: a.clone(), tangent, s: drag3D.dot(tangent) };
+  });
+  // 选中贴纸多边形上最平行 drag3D（已在面平面内）的边；贴纸边随魔方转动变成世界系，需先转到世界再比
   let bestE = null, bestDot = -1;
+  const _qW = picked.getWorldQuaternion(new THREE.Quaternion());
   for (const e of picked.userData.edges) {
-    const el = e.clone(); const len = el.length(); if (len < 1e-9) continue;
+    const el = e.clone().applyQuaternion(_qW); const len = el.length(); if (len < 1e-9) continue;
     el.multiplyScalar(1/len);
     const d = Math.abs(el.dot(drag3D));
     if (d > bestDot) { bestDot = d; bestE = el; }
   }
-  // 转轴 = 面内与最平行边最垂直的轴（即该边对应的“对面心”轴）
+  // 转轴 = 面内与最平行边最垂直的轴（即该边对应的"对面心"轴）
   let axis = candidates[0], bestPerp = Infinity;
-  for (const cand of candidates) {
-    const perp = Math.abs(cand.dot(bestE));
-    if (perp < bestPerp) { bestPerp = perp; axis = cand; }
+  for (const c of cand) {
+    const perp = Math.abs(c.axis.dot(bestE));
+    if (perp < bestPerp) { bestPerp = perp; axis = c.axis; }
+  }
+  // 约束守卫：转轴必须落在选中面内（垂直于面法线）。candidates 本就是面内两轴，
+  // 正常 axis 必在其中；此兜底防止任何异常路径退化出沿面法线的非法转轴（那种转动不是合法层转）。
+  if (Math.abs(axis.dot(faceNormal)) >= 0.5) {
+    dbg('cubeDetermineMesh: 转轴退化成面法线，回退到面内候选');
+    axis = candidates.reduce((best, a) =>
+      Math.abs(a.dot(bestE)) < Math.abs(best.dot(bestE)) ? a : best, candidates[0]);
   }
   // sign：贴纸绕 axis 转时，其切向速度 = axis × r（r=贴纸中心相对体心向量）；
   // 让该切向与 drag3D 同向则 sign=+1。原实现用"最平行边"算切向，而该边⊥drag，
   // 导致 dot 恒为 0、sign 永远 +1（无法反向转层），已修正。
   const tangent = new THREE.Vector3().crossVectors(axis, picked.position).normalize();
   const sign = (drag3D.dot(tangent) >= 0) ? 1 : -1;
+  // vPlus：抓取点正转速度（投影到面内，仅用于可视化）
+  const vPlus = new THREE.Vector3().crossVectors(axis, picked.position);
+  vPlus.addScaledVector(faceNormal, -vPlus.dot(faceNormal));
   const layerCoord = Math.round(2 * picked.position.dot(axis));
-  return { axis: axis.clone(), sign, layerCoord, valid: true, picked };
+  return { nF: faceNormal.clone(), axis: axis.clone(), sign, layerCoord, valid: true, picked, cand, vPlus, bestG: axisKey(axis.clone()) };
 }
 function selectMovedMesh(axis, layerCoord) {
   if (MODE === 'cube') {
@@ -1847,7 +1917,9 @@ function selectMovedMesh(axis, layerCoord) {
     if (Math.abs(d) > 0.999) { ai = i; sign = d > 0 ? 1 : -1; break; }
   }
   if (ai >= 0) {
-    const m = (Number.isFinite(layerCoord) && layerCoord >= 1) ? layerCoord : 1;
+    // 注意：mega/pyra 的 layerCoord 可带符号（b 端抓取时为负数，由 startLayerRotationMesh
+  // 对负轴取正时一并取负），此处必须保留符号，绝不能 clamp 到 ≥1，否则会选中镜像层、方向全乱。
+  const m = Number.isFinite(layerCoord) ? Math.round(layerCoord) : 1;
     const out = [];
     for (const s of meshStickers) {
       const cn = s.userData.initialCenter.clone().applyQuaternion(s.quaternion);
@@ -2020,34 +2092,9 @@ function cubeCellOf(fi, cx, cy, cz) {
   }
   return r * ORDER + c;
 }
-function cubeColorMatrix() {
-  const M = [[], [], [], [], [], []].map(() => new Array(ORDER * ORDER).fill(-1));
-  for (const c of cubies) cubeWriteSticker(M, c);
-  return M;
-}
+
 // 恢复：复位到标准位（白色方块）再按颜色矩阵重设贴纸颜色；不反推姿态，几何转动逻辑不变。
-function cubePaintFromMatrix(M) {
-  if (!M || M.length !== 6) return false;
-  for (let f = 0; f < 6; f++) if (!M[f] || M[f].length !== ORDER * ORDER) return false;
-  const n = new THREE.Vector3(), co = new THREE.Vector3();
-  for (const c of cubies) {
-    c.position.copy(c.userData.initialPos);
-    c.quaternion.copy(c.userData.initialQuat);
-    co.copy(c.position).multiplyScalar(2);
-    for (const ch of c.children) {
-      if (!ch.userData.isSticker) continue;
-      n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
-      const fi = cubeFaceIndex(n);
-      if (fi < 0) continue;
-      const cell = cubeCellOf(fi, co.x, co.y, co.z);
-      const col = M[fi][cell];
-      if (col == null || col < 0) return false;
-      ch.userData.color = col;
-      if (ch.material && ch.material.color) ch.material.color.set(col);
-    }
-  }
-  return true;
-}
+
 let MEGA_FACE_CELLS = [];
 let PYRA_FACE_CELLS = [];
 let megaPrepared = [];     // mesh 模式：buildMegaminx 算出的分区（含每面 cell 中心/法线/颜色），不建 cubie 实体几何
@@ -2069,51 +2116,7 @@ function faceBasis(n) {
 // localX.applyQuaternion(c.quaternion) 取求解态坐标。两者必须同帧，否则 buildFaceCells
 // 会把贴纸误分到错误的面、产生幽灵 cell 与空洞，回读必然失败。故这里统一用求解态四元数
 // initialQuat 预旋转，与 megaColorMatrix/pyraColorMatrix 在求解态的计算完全一致。
-function buildFaceCells(normals, nearestFn) {
-  const per = normals.map(() => []);
-  for (const c of cubies) {
-    for (const ch of c.children) {
-      if (!ch.userData.isSticker) continue;
-      const n = ch.userData.localNormal.clone().applyQuaternion(c.userData.initialQuat);
-      const fi = nearestFn(n);
-      if (fi < 0) continue;
-      per[fi].push({ ch, c });
-    }
-  }
-  const cells = normals.map(() => []);
-  for (let fi = 0; fi < per.length; fi++) {
-    const basis = faceBasis(normals[fi]);
-    per[fi].sort((a, b) => {
-      const pa = a.ch.userData.localCenter.clone().applyQuaternion(a.c.userData.initialQuat);
-      const pb = b.ch.userData.localCenter.clone().applyQuaternion(b.c.userData.initialQuat);
-      const ya = pa.dot(basis.w), xa = pa.dot(basis.u);
-      const yb = pb.dot(basis.w), xb = pb.dot(basis.u);
-      if (Math.abs(ya - yb) > 1e-9) return ya - yb;
-      if (Math.abs(xa - xb) > 1e-9) return xa - xb;
-      return 0;
-    });
-    for (let bi = 0; bi < per[fi].length; bi++) {
-      const it = per[fi][bi];
-      // 射线方向：从几何体中心射向该贴纸在求解态下的中心（单位向量），即"槽位射线"
-      const dir = it.ch.userData.localCenter.clone().applyQuaternion(it.c.userData.initialQuat).normalize();
-      // 去重：与已有射线方向几乎平行（同一 facelet 被几何重复生成）→ 复用同一槽位。
-      // 凸包切分偶发地把同一 facelet 生成两份贴纸，二者方向完全相同，自然落到同一条射线，
-      // 不合并则会产生重合 cell / 空洞，回读命中 null 直接复位。
-      let dupBi = -1;
-      for (let j = 0; j < cells[fi].length; j++) {
-        if (dir.dot(cells[fi][j]) > 0.9999) { dupBi = j; break; }
-      }
-      it.ch.userData.slotFi = fi;
-      if (dupBi >= 0) {
-        it.ch.userData.slotBi = dupBi; // 复用已有槽位射线
-      } else {
-        it.ch.userData.slotBi = cells[fi].length;
-        cells[fi].push(dir);
-      }
-    }
-  }
-  return cells;
-}
+
 // mesh 模式：从 mega 分区（prepared.shell）直接派生每面 cell 方向射线，逻辑与 buildFaceCells 一致
 // （按面内 2D 基排序 + 方向去重），避免为 mesh 额外构建 cubie 实体几何。
 function megaFaceCellsFromPrepared() {
@@ -2159,75 +2162,10 @@ function pyraFaceCellsFromCellData() {
   }
   return cells;
 }
-function megaColorMatrix() {
-  const M = MEGA_NORMALS.map(() => []);
-  for (const c of cubies) megaWriteSticker(M, c);
-  if (window.__MDEBUG) {
-    let holes = 0, lens = [];
-    for (let f = 0; f < M.length; f++) {
-      lens.push(M[f].length);
-      for (let i = 0; i < M[f].length; i++) if (M[f][i] == null) holes++;
-    }
-    console.log('[MCM] MEGA_ORDER', MEGA_ORDER, 'faces', M.length, 'perFaceLens', JSON.stringify(lens), 'holes', holes, 'sample[0]', JSON.stringify(M[0]));
-  }
-  return M;
-}
-function pyraColorMatrix() {
-  const M = PYRA_NORMALS.map(() => []);
-  for (const c of cubies) pyraWriteSticker(M, c);
-  return M;
-}
-function megaPaintFromMatrix(M) {
-  if (window.__MDEBUG) {
-    let nullSlot = 0; const samp = [];
-    for (const c of cubies) for (const ch of c.children) {
-      if (!ch.userData.isSticker) continue;
-      if (ch.userData.slotFi == null || ch.userData.slotBi == null) nullSlot++;
-      if (samp.length < 6) samp.push([ch.userData.slotFi, ch.userData.slotBi]);
-    }
-    console.log('[MPM] M?', !!M, 'M.len', M && M.length, 'NORMALS', MEGA_NORMALS.length, 'nullSlot', nullSlot, 'slotSample', JSON.stringify(samp));
-    if (M) for (let f = 0; f < M.length; f++) console.log('[MPM] face', f, 'len', M[f] && M[f].length, 'data', JSON.stringify(M[f]));
-  }
-  if (!M || M.length !== MEGA_NORMALS.length) return false;
-  for (let f = 0; f < M.length; f++) if (!M[f] || M[f].length !== MEGA_FACE_CELLS[f].length) return false;
-  for (const c of cubies) {
-    c.position.copy(c.userData.initialPos);
-    c.quaternion.copy(c.userData.initialQuat);
-    for (const ch of c.children) {
-      if (!ch.userData.isSticker) continue;
-      // 复原 = 逆过程：按建块时分配的固定槽位 (slotFi, slotBi) 直接写回，纯索引、无浮点歧义
-      const fi = ch.userData.slotFi, bi = ch.userData.slotBi;
-      if (fi == null || bi == null) { if (window.__MDEBUG) console.log('[MPM] FAIL null slot', !!M, M && M.length, 'fi', fi, 'bi', bi); return false; }
-      const col = M[fi] && M[fi][bi];
-      if (col == null || col < 0) { if (window.__MDEBUG) console.log('[MPM] FAIL bad col', 'fi', fi, 'bi', bi, 'M[fi]', JSON.stringify(M[fi])); return false; }
-      ch.userData.color = col;
-      // 按目标色重新指派材质（megaMat 按色缓存、同色共享一份），禁止就地改色：
-      // 就地改色会污染所有同色贴纸，导致存档/恢复后“贴图错乱”。
-      ch.material = megaMat(col);
-    }
-  }
-  return true;
-}
-function pyraPaintFromMatrix(M) {
-  if (!M || M.length !== PYRA_NORMALS.length) return false;
-  for (let f = 0; f < M.length; f++) if (!M[f] || M[f].length !== PYRA_FACE_CELLS[f].length) return false;
-  for (const c of cubies) {
-    c.position.copy(c.userData.initialPos);
-    c.quaternion.copy(c.userData.initialQuat);
-    for (const ch of c.children) {
-      if (!ch.userData.isSticker) continue;
-      // 复原 = 逆过程：按建块时分配的固定槽位 (slotFi, slotBi) 直接写回，纯索引、无浮点歧义
-      const fi = ch.userData.slotFi, bi = ch.userData.slotBi;
-      if (fi == null || bi == null) return false;
-      const col = M[fi] && M[fi][bi];
-      if (col == null || col < 0) return false;
-      ch.userData.color = col;
-      // 按目标色重新指派材质（megaMat 按色缓存、同色共享一份），禁止就地改色
-      ch.material = megaMat(col);
-    }
-  }
-  return true;
-}
+
+
+
+
 
 // ---------- 颜色矩阵：增量更新（仅重算旋转层的贴纸） ----------
 // 颜色矩阵常驻内存：一次层旋转是旋转层内块之间的闭合置换——贴纸颜色本身不变，
@@ -2240,53 +2178,12 @@ function pyraPaintFromMatrix(M) {
 let _matrix = null;        // 当前模式颜色矩阵（与 *ColorMatrix() 同构）
 let _matrixDirty = true;   // 为 true 时，下一次 buildModeState 须全量重建
 
-function cubeWriteSticker(M, c) {
-  const n = new THREE.Vector3(), co = new THREE.Vector3().copy(c.position).multiplyScalar(2);
-  for (const ch of c.children) {
-    if (!ch.userData.isSticker) continue;
-    n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
-    const fi = cubeFaceIndex(n);
-    if (fi < 0) continue;
-    const cell = cubeCellOf(fi, co.x, co.y, co.z);
-    M[fi][cell] = ch.userData.color;
-  }
-}
-function megaWriteSticker(M, c) {
-  const n = new THREE.Vector3(), p = new THREE.Vector3();
-  for (const ch of c.children) {
-    if (!ch.userData.isSticker) continue;
-    n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
-    const fi = nearestMegaFace(n);
-    if (fi < 0) continue;
-    p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion).normalize();
-    const dirs = MEGA_FACE_CELLS[fi];
-    let bi = -1, bd = -2;
-    for (let i = 0; i < dirs.length; i++) { const dot = p.dot(dirs[i]); if (dot > bd) { bd = dot; bi = i; } }
-    if (bi < 0) continue;
-    M[fi][bi] = ch.userData.color;
-  }
-}
-function pyraWriteSticker(M, c) {
-  const n = new THREE.Vector3(), p = new THREE.Vector3();
-  for (const ch of c.children) {
-    if (!ch.userData.isSticker) continue;
-    n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
-    const fi = nearestPyraFace(n);
-    if (fi < 0) continue;
-    p.copy(ch.userData.localCenter).applyQuaternion(c.quaternion).normalize();
-    const dirs = PYRA_FACE_CELLS[fi];
-    let bi = -1, bd = -2;
-    for (let i = 0; i < dirs.length; i++) { const dot = p.dot(dirs[i]); if (dot > bd) { bd = dot; bi = i; } }
-    if (bi < 0) continue;
-    M[fi][bi] = ch.userData.color;
-  }
-}
+
+
+
 // 全量重建当前模式内存矩阵：构建 / 配色切换 / 阶数变化 / 复原重绘后调用
 function rebuildMatrix() {
-  if (MESH_MODE) _matrix = meshColorMatrix(); // 纯 mesh：读贴纸 mesh，cubies 为空
-  else if (MODE === 'cube') _matrix = cubeColorMatrix();
-  else if (MODE === 'mega') _matrix = megaColorMatrix();
-  else _matrix = pyraColorMatrix();
+  _matrix = meshColorMatrix();
   _matrixDirty = false;
 }
 function markMatrixDirty() { _matrixDirty = true; }
@@ -2294,44 +2191,18 @@ function markMatrixDirty() { _matrixDirty = true; }
 function setCurrentMatrix(M) { _matrix = M; _matrixDirty = false; }
 // 增量更新：仅把 moved（旋转层）的贴纸写回矩阵。
 // moved 元素可为 {c,...}（finishRotation 的 anim.moved）或裸 cubie（waitRotate 的 selectMoved 结果）。
-function updateMatrixForMoved(moved) {
-  if (!_matrix) { rebuildMatrix(); return; }
-  for (const m of moved) {
-    const c = (m && m.c) ? m.c : m;
-    if (MODE === 'cube') cubeWriteSticker(_matrix, c);
-    else if (MODE === 'mega') megaWriteSticker(_matrix, c);
-    else pyraWriteSticker(_matrix, c);
-  }
-  _matrixDirty = false;
-}
+
 
 // 复位到复原态：复位几何 + 重涂初始颜色（颜色矩阵模型下贴纸颜色会被改写，必须能回到初始色）
 function repaintSolved() {
-  if (MESH_MODE) {
-    for (const s of meshStickers) {
-      s.position.copy(s.userData.initialCenter);
-      s.quaternion.identity();
-      s.userData.color = s.userData.solvedColor;
-      s.material.color.set(s.userData.solvedColor);
-    }
-    _matrix = meshColorMatrix();
-    requestRender();
-    return;
+  for (const s of meshStickers) {
+    s.position.copy(s.userData.initialCenter);
+    s.quaternion.identity();
+    s.userData.color = s.userData.solvedColor;
+    s.material.color.set(s.userData.solvedColor);
   }
-  for (const c of cubies) {
-    c.position.copy(c.userData.initialPos);
-    c.quaternion.copy(c.userData.initialQuat);
-    for (const ch of c.children) {
-      if (!ch.userData.isSticker) continue;
-      const col = (ch.userData.solvedColor != null) ? ch.userData.solvedColor : ch.userData.color;
-      ch.userData.color = col;
-      // mega/pyra 贴纸材质由 megaMat 按色缓存（同色共享一份），就地改色会污染所有同色贴纸；
-      // 故按目标色重新指派材质而不就地改色。cube 贴纸为各自独立材质，就地改色安全。
-      if (MODE === 'cube') { if (ch.material && ch.material.color) ch.material.color.set(col); }
-      else ch.material = megaMat(col);
-    }
-  }
-  rebuildMatrix();   // 复原重涂改变全贴纸颜色，刷新内存颜色矩阵
+  _matrix = meshColorMatrix();
+  requestRender();
 }
 
 // ---------- 五魔方：正十二面体几何构造 ----------
@@ -2402,16 +2273,7 @@ function makeDodecahedron() {
 // 五魔方贴纸几何缓存（心 = 正五边形，棱 = 四边形，角 = 三角形）
 const _megaGeoCache = new Map();
 const _megaMatCache = new Map();
-function megaMat(color) {
-  if (!_megaMatCache.has(color)) {
-    // 纯漫反射(Lambert)：无 specular 高光（specular 叠白会把黄/橙冲淡成奶白，见 v1.2.21）
-    _megaMatCache.set(color, new THREE.MeshLambertMaterial({
-      color,
-      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
-    }));
-  }
-  return _megaMatCache.get(color);
-}
+
 // Cramer 法则求三个平面的交点（平行/退化返回 null）
 function solvePlane3(p1, p2, p3) {
   const a = p1.n, b = p2.n, c = p3.n;
@@ -2478,13 +2340,7 @@ function convexPolyhedron(planes) {
 }
 
 // 凸多边形扇形三角化 → 非索引几何（保证平面着色，不被平滑）
-function fanGeometry(points) {
-  const tris = [];
-  for (let i = 1; i < points.length - 1; i++) tris.push(points[0], points[i], points[i + 1]);
-  const geo = new THREE.BufferGeometry().setFromPoints(tris);
-  geo.computeVertexNormals();
-  return geo;
-}
+
 
 // 构建五魔方：20 角块 + 30 棱块 + 12 心块 = 62 块，共 132 张贴纸
 // 在面心生成浮标文字标签（深底+彩边+彩色字母），用于把 HUD 的 A~L 对应到真实面
@@ -2556,6 +2412,16 @@ function erodePolygon(pts, n, d) {
     const e0 = p[1].clone().sub(p[0]), e1 = p[2].clone().sub(p[0]);
     if (e0.clone().cross(e1).dot(n) < 0) p.reverse();
   }
+  // 安全上限：内缩步长不超过该格内切半径的 45%，避免细长格被挖穿/翻面
+  let ap = Infinity;
+  for (let i = 0; i < p.length; i++) {
+    const a = p[i], b = p[(i + 1) % p.length];
+    const ab = b.clone().sub(a); if (ab.lengthSq() < 1e-12) continue;
+    ab.normalize();
+    const toC = fc.clone().sub(a);
+    ap = Math.min(ap, toC.addScaledVector(ab, -toC.dot(ab)).length());
+  }
+  const dd = Math.min(d, ap * 0.45);
   const N = p.length, m = [], rhs = [];
   for (let i = 0; i < N; i++) {
     const e = p[(i + 1) % N].clone().sub(p[i]);
@@ -2563,7 +2429,7 @@ function erodePolygon(pts, n, d) {
     e.normalize();
     const mi = n.clone().cross(e).normalize();
     m.push(mi);
-    rhs.push(p[i].dot(mi) + d);
+    rhs.push(p[i].dot(mi) + dd);
   }
   const planeD = fc.dot(n);
   const out = [];
@@ -2811,75 +2677,7 @@ function buildMegaminx() {
     return;
   }
 
-  // ---- 第二遍：按统一步长内缩并建 Mesh（cubie 模式）----
-  for (const P of prepared) {
-    const g = new THREE.Group();
-    // 黑色本体：所有面合并为一个几何体（非索引 → 平面着色）
-    const bodyTris = [];
-    for (const fg of P.poly.groups) {
-      const tri = fg.idx.map(i => P.shrunk[i]);
-      for (let i = 1; i < tri.length - 1; i++) bodyTris.push(tri[0], tri[i], tri[i + 1]);
-    }
-    g.add(new THREE.Mesh(fanGeometry(bodyTris), new THREE.MeshStandardMaterial({
-      color: INNER, roughness: 0.6, metalness: 0.05
-    })));
 
-    const stickerCentres = [];
-    for (const s of P.shell) {
-      const inset = erodePolygon(s.facePts, s.n, Math.min(MEGA_ERODE, s.ap * 0.7));
-      const col = P.isGrey ? MEGA_GREY : MEGA_FACE_COLOR[s.bi];
-      const m = new THREE.Mesh(fanGeometry(inset), megaMat(col));
-      m.userData.isSticker = true;
-      m.userData.localNormal = s.n.clone();
-      m.userData.color = col;
-      m.userData.solvedColor = col;
-      m.userData.localCenter = s.fc.clone();   // 贴纸中心（求解态局部坐标），供颜色矩阵 cell 离散与 reader 位置匹配
-      g.add(m);
-      stickerCentres.push(s.fc);
-    }
-
-    const avg = new THREE.Vector3();
-    if (stickerCentres.length) {
-      for (const p of stickerCentres) avg.add(p);
-      avg.multiplyScalar(1 / stickerCentres.length);
-    } else {
-      avg.copy(P.centroid); // 无外露贴纸的内部块：退回用体心方向
-    }
-
-    g.userData.coords = avg.clone().normalize();
-    g.userData.initialCoords = g.userData.coords.clone();
-    g.userData.initialPos = g.position.clone();
-    g.userData.initialQuat = g.quaternion.clone();
-    // 体心（世界坐标）+ 各轴 slab 索引：转动后用它精确重算所属层，避免高阶误选
-    g.userData.center = P.centroid.clone();
-    g.userData.initialCenter = P.centroid.clone();
-    g.userData.slabs = P.k.slice();
-    g.userData.initialSlabs = P.k.slice();
-    g.userData.isCubie = true;
-    g.userData.isGrey = P.isGrey;    // 灰块：不参与判定，但随层一起旋转
-    cubeGroup.add(g);
-    cubies.push(g);
-  }
-  MEGA_FACE_CELLS = buildFaceCells(MEGA_NORMALS, nearestMegaFace); // 离散每面 cell，供颜色矩阵存档/恢复贴图
-
-
-  // 每个面中心浮一个文字标签 A~L（与 MEGA_FACE_COLOR 同色），便于把 HUD 编号对应到实体面
-  const labelBase = MEGA_FACE_CENTER[0].length() * 0.18;
-  for (let i = 0; i < MEGA_NORMALS.length; i++) {
-  const sp = makeFaceLabel(MEGA_FACE_LABEL[i], MEGA_FACE_COLOR[i]);
-    sp.position.copy(MEGA_FACE_CENTER[i]).multiplyScalar(1.03);
-    sp.userData.baseScale = labelBase;
-    sp.scale.setScalar(labelBase);
-    faceLabelsGroup.add(sp);
-    faceLabelSprites.push(sp);
-  }
-
-  // 中央固定芯（涂灰），避免从块间缝隙看穿；内切球半径 t[K] → circumradius = t[K] / 0.7947
-  MEGA_SHELL = new THREE.Mesh(
-    new THREE.DodecahedronGeometry(t[K] / 0.7947, 0),
-    new THREE.MeshStandardMaterial({ color: MEGA_GREY, roughness: 0.6, metalness: 0.05 })
-  );
-  cubeGroup.add(MEGA_SHELL);
 }
 
 // 按当前模式重建谜题（先清理旧块，避免模式切换后残留上一个谜题的几何体）
@@ -3018,59 +2816,10 @@ function buildPyraminx() {
     // mesh 模式：只收集格子数据，不建 cubie 实体几何（剥离实体几何依赖）
     if (MESH_MODE) { for (const c of cells) pyraCellData.push(c); return; }
 
-    const g = new THREE.Group();
-    const bodyTris = [];
-    for (const fg of poly.groups) {
-      const tri = fg.idx.map(i => shrunk[i]);
-      for (let i = 1; i < tri.length - 1; i++) bodyTris.push(tri[0], tri[i], tri[i + 1]);
-    }
-    g.add(new THREE.Mesh(fanGeometry(bodyTris), new THREE.MeshStandardMaterial({ color: INNER, roughness: 0.6, metalness: 0.05 })));
-
-    const stickerCentres = [];
-    for (const c of cells) {
-      const n = c.n, fc = c.fc, facePts = c.facePts;
-      const inset = facePts.map(p => fc.clone()
-        .addScaledVector(p.clone().sub(fc), PYRA_STICKER_INSET)
-        .addScaledVector(n, PYRA_STICKER_LIFT));
-      const col = c.color;
-      const m = new THREE.Mesh(fanGeometry(inset), megaMat(col));
-      m.userData.isSticker = true;
-      m.userData.localNormal = n.clone();
-      m.userData.color = col;
-      m.userData.solvedColor = col;
-      m.userData.localCenter = fc.clone();   // 贴纸中心（求解态局部坐标），供颜色矩阵 cell 离散与 reader 位置匹配
-      g.add(m);
-      stickerCentres.push(fc);
-    }
-
-    const avg = new THREE.Vector3();
-    if (stickerCentres.length) { for (const p of stickerCentres) avg.add(p); avg.multiplyScalar(1 / stickerCentres.length); }
-    else avg.copy(centroid);
-
-    g.userData.coords = avg.clone().normalize();
-    g.userData.initialCoords = g.userData.coords.clone();
-    g.userData.initialPos = g.position.clone();
-    g.userData.initialQuat = g.quaternion.clone();
-    g.userData.center = centroid.clone();
-    g.userData.initialCenter = centroid.clone();
-    g.userData.slabs = k.slice();
-    g.userData.initialSlabs = k.slice();
-    g.userData.isCubie = true;
-    cubeGroup.add(g);
-    cubies.push(g);
   };
 
   for (const k of tuples) addPiece(k);
   if (MESH_MODE) { PYRA_FACE_CELLS = pyraFaceCellsFromCellData(); return; } // mesh：从收集的格子数据派生，不建 cubie
-  PYRA_FACE_CELLS = buildFaceCells(PYRA_NORMALS, nearestPyraFace); // 离散每面 cell，供颜色矩阵存档/恢复贴图
-
-
-  // 中央固定灰色芯，避免从块间缝隙看穿
-  PYRA_SHELL = new THREE.Mesh(
-    new THREE.TetrahedronGeometry(PYRA_SCALE * 0.32),
-    new THREE.MeshStandardMaterial({ color: PYRA_GREY, roughness: 0.6, metalness: 0.05 })
-  );
-  cubeGroup.add(PYRA_SHELL);
 }
 
 // 金字塔判定：在面 F 上拖动 → 转轴 = 拖拽所朝向的顶点轴；层 = 抓取块在该轴的 slab
@@ -3089,17 +2838,16 @@ function pyraDetermine(nF, drag3D, p) {
     const parallel = Math.abs(dragInFace.dot(edge));           // 拖拽与边平行度（越大=夹角越小）
     cand.push({ i: vi, a, b, t: edge, align: parallel, s: 0 });
   }
-  // 选“拖拽最平行的那条边”对应的对跖顶点 vi：vi⊥该边且不⊥面（正四面体性质）
+  // 选"拖拽最平行的那条边"对应的对跖顶点 vi：vi⊥该边且不⊥面（正四面体性质）
   cand.sort((a, b) => b.align - a.align);
   const best = cand[0];
   const bestVi = best.i;
   const axis = PYRA_AXES[bestVi].u;
-  // sign 用“选中边的中点”作固定参考（与抓取层无关）：因拖拽∥该边，沿边平移不改变 drag·vPlus
-  const rEdge = PYRA_VERTS[best.a].clone().add(PYRA_VERTS[best.b])
-    .multiplyScalar(0.5 * PYRA_SCALE).sub(PYRA_FACE_CENTER[fi]);
-  const vPlus = new THREE.Vector3().crossVectors(axis, rEdge);
-  vPlus.addScaledVector(nF, -vPlus.dot(nF));                   // 该轴正转时边中点处的面内速度
-  const sign = drag3D.dot(vPlus) >= 0 ? 1 : -1;                // 让旋转沿手指方向（锚定边中点→各层一致）
+  // 转轴过体心：抓点速度 = axis × p（p 为抓点世界坐标，直接用、不过面心）。原实现用边中点、或
+  // p−面心 作参考，均非过体心的真实速度 → 方向算错（转动不跟随手指）→ 旋转看起来乱。已修正。
+  const vPlus = new THREE.Vector3().crossVectors(axis, p);
+  vPlus.addScaledVector(nF, -vPlus.dot(nF));                   // 该轴正转时抓取点处的面内速度（投影到面内）
+  const sign = drag3D.dot(vPlus) >= 0 ? 1 : -1;                // 让旋转沿手指方向（抓取块跟随）
   let layerCoord = 1;
   if (startCubie) {
     const k = slabsNow(startCubie)[bestVi];
@@ -3182,9 +2930,7 @@ function renderVizPyra(det, drag3D, p) {
 //           五魔/金字塔吸附到「各面转轴生成的有限旋转群」最近群元（|q·cand| 最大，规避 q/-q 等价）。
 let CANON_POS = [];
 let ORIENT_GROUP = [];
-function buildCanonTable() {
-  CANON_POS = cubies.map(c => c.userData.initialPos.clone());
-}
+
 function buildOrientationGroup() {
   ORIENT_GROUP = [];
   const gens = [];
@@ -3209,29 +2955,7 @@ function buildOrientationGroup() {
     frontier = next;
   }
 }
-function snapToCanon(c) {
-  // 位置：吸附到最近的规范位置
-  let bp = CANON_POS[0], bd = Infinity;
-  for (const p of CANON_POS) {
-    const d = c.position.distanceToSquared(p);
-    if (d < bd) { bd = d; bp = p; }
-  }
-  c.position.copy(bp);
-  // 朝向：立方体四舍五入旋转矩阵；五魔/金字塔吸附到最近群元
-  if (MODE === 'cube') {
-    const m = new THREE.Matrix4().makeRotationFromQuaternion(c.quaternion);
-    const e = m.elements;
-    for (let i = 0; i < 16; i++) e[i] = Math.round(e[i]);
-    c.quaternion.setFromRotationMatrix(m);
-  } else if (ORIENT_GROUP.length) {
-    let bq = ORIENT_GROUP[0], bdot = -1;
-    for (const q of ORIENT_GROUP) {
-      const d = Math.abs(c.quaternion.dot(q));
-      if (d > bdot) { bdot = d; bq = q; }
-    }
-    c.quaternion.copy(bq);
-  }
-}
+
 
 // ---------- 已构建魔方的常驻缓存（切模式/阶数/配色时直接换挂，跳过重建与重贴存档） ----------
 // 每个模式只保留「当前阶数/配色」的一份完整状态条目：切走前固化进度，切回直接换挂。
@@ -3376,40 +3100,8 @@ function cacheOnlyOnePerMode(sig) {
 }
 
 function buildPuzzle() {
-  if (MESH_MODE) { buildMesh(ORDER); _matrix = meshColorMatrix(); _matrixDirty = false; requestRender(); return; }
-  const sig = puzzleSig();
-  const cached = modeBuilds[sig];
-  if (cached && cached.cubies && cached.cubies.length) {
-    // 命中缓存：换挂已有几何 + 恢复全局变量与状态，跳过重建与重贴
-    detachActiveObjects();
-    attachEntry(cached);
-    lastBuildWasCached = true;
-    // 规范位姿表 / 旋转群依赖当前 cubies 与全局变量，换挂后重算（开销极小）
-    buildCanonTable();
-    buildOrientationGroup();
-    requestRender(); // 换挂后画面已变，主动请求重绘（否则要等心跳兜底）
-    return;
-  }
-  // 全新构建（同 setMode / setOrder / 配色切换 / 首次访问）
-  detachActiveObjects();
-  if (MEGA_SHELL) { cubeGroup.remove(MEGA_SHELL); MEGA_SHELL = null; }
-  if (PYRA_SHELL) { cubeGroup.remove(PYRA_SHELL); PYRA_SHELL = null; }
-  for (const s of faceLabelSprites) faceLabelsGroup.remove(s);
-  faceLabelSprites.length = 0;
-  if (MODE === 'mega') buildMegaminx();
-  else if (MODE === 'pyra') buildPyraminx();
-  else buildCube(ORDER);
-  // 重建规范位姿表 / 旋转群（用于转动后吸附，消除浮点累计误差）
-  buildCanonTable();
-  buildOrientationGroup();
-  rebuildMatrix(); // 构建后刷新内存颜色矩阵（与新建 cubies / 当前 MODE 一致）
-  // 登记进缓存（几何 + 模式全局变量；颜色矩阵/历史由 applyModeState 末尾的 cacheCurrentMode 补全）
-  const e = modeBuilds[sig] || (modeBuilds[sig] = { sig });
-  cacheOnlyOnePerMode(sig); // 每模式仅保留当前配置的一份缓存（删除同模式其它阶数/配色）
-  saveEntryObjects(e);
-  activeSig = sig; liveAttached = true;
-  lastBuildWasCached = false;
-  requestRender(); // 重建后画面已变，主动请求重绘（否则要等心跳兜底）
+  const order = MODE === 'mega' ? MEGA_ORDER : MODE === 'pyra' ? PYRA_ORDER : ORDER;
+  buildMesh(order); _matrix = meshColorMatrix(); _matrixDirty = false; requestRender();
 }
 // 当前模式下的单步转角
 function turnAngle() { return MODE === 'mega' ? MEGA_TURN : MODE === 'pyra' ? PYRA_TURN : Math.PI / 2; }
@@ -3426,34 +3118,7 @@ function slabsNow(c) {
   return null;
 }
 // 选中参与本次转动的块：立方体按切片坐标，五魔方按面法线的点积阈值
-function selectMoved(axis, layerCoord) {
-  const out = [];
-  if (MODE === 'mega' || MODE === 'pyra') {
-    const axes = MODE === 'mega' ? MEGA_AXES : PYRA_AXES;
-    const dotThr = MODE === 'mega' ? MEGA_LAYER_DOT : PYRA_LAYER_DOT;
-    let ai = -1, sign = 1;
-    for (let i = 0; i < axes.length; i++) {
-      const d = axes[i].u.dot(axis);
-      if (Math.abs(d) > 0.999) { ai = i; sign = d > 0 ? 1 : -1; break; }
-    }
-    if (ai >= 0) {
-      // 层号：1 = 最外层（金字塔为尖端），未指定（如打乱）时按最外层
-      const m = (Number.isFinite(layerCoord) && layerCoord >= 1) ? layerCoord : 1;
-      // ★ 带符号层号：axis 若指向某轴对跖端（d<0），sign=-1，
-      //   否则会恒选正端层 → 抓一面却转对跖面的 bug。金字塔轴恒正向，sign=+1 无影响。
-      //   灰块也要随层一起转（PYRA 同样），这里不能排除。
-      // 层号当场由 initialCenter·quaternion（=centerNow）推出，无需维护 slabs。
-      for (const c of cubies) if (slabsNow(c)[ai] === sign * m) out.push(c);
-      return out;
-    }
-    for (const c of cubies) if (cubeCoordsNow(c).dot(axis) > dotThr) out.push(c);
-  } else {
-    // 立方体：逻辑坐标 = 2*position，round 消除浮点漂移；与建块对称坐标同空间
-    const lc = Math.round(layerCoord);
-    for (const c of cubies) if (Math.round(2 * c.position.dot(axis)) === lc) out.push(c);
-  }
-  return out;
-}
+
 // 找出与给定方向最接近的五魔方面
 function nearestMegaFace(dir) {
   let bi = 0, bd = -2;
@@ -3472,7 +3137,7 @@ let isRotating = false; // 动画进行中
 function dbg(...args) { if (!VIZ) return; console.log('[dbg]', ...args); }
 
 // ---------- 判定可视化（默认开启，按 V 或 ?viz=0 关闭） ----------
-let VIZ = /[?&]viz=1/.test(location.search); // 默认关闭；?viz=1 开启
+let VIZ = !/[?&]viz=0/.test(location.search); // 默认开启；?viz=0 关闭
 const vizPanel = document.getElementById('vizPanel');
 const vizGroup = new THREE.Group();
 scene.add(vizGroup);
@@ -3492,7 +3157,7 @@ function clearViz() {
 // 返回候选邻面打分、选中转轴与转向 sign（与正式转动使用同一套逻辑）
 function megaDetermine(nF, drag3D, p) {
   const startCubie = dragState.startHit && dragState.startHit.cubie;
-  // 合法转轴 = 起始抓取点“所在层”的面（cubie 方向与该面法线夹角较小）。
+  // 合法转轴 = 起始抓取点"所在层"的面（cubie 方向与该面法线夹角较小）。
   // 只有这些面才是起始点可被带动的层，其余相邻面即便与拖拽正交也不能转。
   // 与面 i 同侧的「任意层」都算抓取点所在层（1..K 层皆可），具体层号由抓取块在该轴的 slab 决定
   const inLayer = (i) => {
@@ -3521,12 +3186,21 @@ function megaDetermine(nF, drag3D, p) {
     cand.push({ i, t, s });
     if (Math.abs(s) < bestScore) { bestScore = Math.abs(s); bestG = i; }
   }
-  // 起始点只落在当前面（例如面心块）：没有合法相邻层，转轴取当前面本身
+  // 起始点只落在当前面（例如面心块）：自身面旋转是退化（面心不动、sign 不可定）。
+  // 改为旋转"与拖拽最正交的相邻面"（五魔方标准转法），使转动方向跟随手指。
   const hasChoice = cand.length > 0;
   if (cand.length === 0) {
-    bestG = dragState.faceIdx;
-    bestScore = 0; // 转自身始终有效（无相邻层可比较，视为正交）
-    cand.push({ i: bestG, t: new THREE.Vector3(), s: 0 });
+    let bestAdj = -1, bestAbs = Infinity;
+    for (let i = 0; i < MEGA_NORMALS.length; i++) {
+      if (i === dragState.faceIdx) continue;
+      const d = nF.dot(MEGA_NORMALS[i]);
+      if (d < 0.3 || d > 0.6) continue;
+      const t = MEGA_NORMALS[i].clone().addScaledVector(nF, -d).normalize();
+      const s = Math.abs(drag3D.dot(t));
+      if (s < bestAbs) { bestAbs = s; bestAdj = i; }
+    }
+    if (bestAdj >= 0) { bestG = bestAdj; bestScore = 0; cand.push({ i: bestG, t: new THREE.Vector3(), s: 0 }); }
+    else { bestG = dragState.faceIdx; bestScore = 0; cand.push({ i: bestG, t: new THREE.Vector3(), s: 0 }); }
   }
   const axis = MEGA_NORMALS[bestG];
   // 转哪一层：取抓取块在转轴上的 slab 深度（1 = 最外层，K = 最靠内的外层）。
@@ -3585,17 +3259,21 @@ function renderViz(det, drag3D, p) {
   // 固定长度箭头未按 puzzle 尺寸缩放：金字塔 PYRA_SCALE(0.95) 比五魔方 MEGA_SCALE(1.5) 小，
   // 直接用 1.3/2.2 会显得过大。用 vScale 把固定箭头长度/粗细按模式归一。
   const vScale = (MODE === 'pyra') ? PYRA_SCALE / MEGA_SCALE : 1;
-  // 白色：实际拖拽方向 drag3D（长度本就按世界比例，仅粗细随模式缩放）
-  arrow(drag3D, p, drag3D.length(), 0xffffff, 0.06 * vScale);
+  // 贴纸相对真实面有浮起，箭头起点落到所选面平面内（始终在选择面上）
+  const faceRef = dragState.startHit.cubie.userData.initialCenter;
+  const pOnFace = p.clone().addScaledVector(det.nF, -(p.clone().sub(faceRef)).dot(det.nF));
+  // 白色：实际拖拽方向 drag3D，投影到所选面内（始终在选择面上），仅粗细随模式缩放
+  const dragInFace = drag3D.clone().addScaledVector(det.nF, -drag3D.dot(det.nF));
+  arrow(dragInFace, pOnFace, dragInFace.length(), 0xffffff, 0.06 * vScale);
   // 灰/绿：各候选邻面切向 t_i（选中为绿色且更粗）
   for (const c of det.cand) {
     const sel = (c.i === det.bestG);
-    arrow(c.t, p, 1.3 * vScale, sel ? 0x5fff9a : 0x556688, (sel ? 0.09 : 0.045) * vScale);
+    arrow(c.t, pOnFace, 1.3 * vScale, sel ? 0x5fff9a : 0x556688, (sel ? 0.09 : 0.045) * vScale);
   }
   // 品红：选中转轴（沿 G 面法线，从面心出发）
   arrow(det.axis, det.center, 2.2 * vScale, 0xff5fb0, 0.09 * vScale);
   // 青色：抓取点正转速度 vPlus
-  arrow(det.vPlus, p, det.vPlus.length() * 1.0, 0x5fdfff, 0.06 * vScale);
+  arrow(det.vPlus, pOnFace, det.vPlus.length() * 1.0, 0x5fdfff, 0.06 * vScale);
 }
 function resetFaceLabels() {
   for (const s of faceLabelSprites) if (s.userData) s.scale.setScalar(s.userData.baseScale);
@@ -3646,29 +3324,35 @@ function cubeDetermine(faceNormal, drag3D, dx, dy, p) {
   const layerCoord = Math.round(2 * dragState.startHit.cubie.position.dot(chosen.cand));
   return { candidates: scored, chosen, sign, layerCoord, valid: true };
 }
-function renderVizCube(det, drag3D, p) {
+function renderVizCube(det, drag3D, p, faceNormal) {
   clearViz();
-  arrow(drag3D, p, drag3D.length(), 0xffffff, 0.06);                // 白：拖拽
-  for (const c of det.candidates) {
-    const sel = (c === det.chosen);
-    arrow(c.tangent, p, 1.3, sel ? 0x5fff9a : 0x556688, sel ? 0.09 : 0.045); // 灰/绿：候选滑移方向
+  // 贴纸相对真实面可能有浮起/旋转，箭头起点落到所选面平面内（始终在选择面上）
+  const faceRef = faceNormal.clone().multiplyScalar(ORDER / 2);
+  const pOnFace = p.clone().addScaledVector(faceNormal, -(p.clone().sub(faceRef)).dot(faceNormal));
+  const dragInFace = drag3D.clone().addScaledVector(faceNormal, -drag3D.dot(faceNormal));
+  arrow(dragInFace, pOnFace, dragInFace.length(), 0xffffff, 0.06);  // 白：拖拽（面内）
+  for (const c of det.cand) {
+    const sel = c.axis.dot(det.axis) > 0.5;
+    arrow(c.tangent, pOnFace, 1.3, sel ? 0x5fff9a : 0x556688, sel ? 0.09 : 0.045); // 灰/绿：候选滑移方向
   }
-  arrow(det.chosen.cand, p, 2.0, 0xff5fb0, 0.09);                   // 品红：选中转轴
+  arrow(det.axis, pOnFace, 2.0, 0xff5fb0, 0.09);                     // 品红：选中转轴
+  arrow(det.vPlus, pOnFace, det.vPlus.length() * 1.0, 0x5fdfff, 0.06); // 青：抓取点正转速度（面内）
 }
 function updateVizPanelCube(det, drag3D) {
   const lbl = (a) => AXIS_NAME[axisKey(a)] || axisKey(a);
   let s = 'VIZ 立方体判定  (按 V 关闭)\n';
   s += '──────────────────\n';
+  s += 'F 当前面法线 = (' + det.nF.toArray().map(v => v.toFixed(2)).join(',') + ')\n';
   s += 'drag3D 长 = ' + drag3D.length().toFixed(2) + '  (阈值 ' + DRAG_THRESHOLD.toFixed(2) + ')\n';
   s += '候选轴(拖拽·滑移):\n';
-  det.candidates.sort((a, b) => Math.abs(b.s) - Math.abs(a.s));
-  for (const c of det.candidates) {
-    const sel = (c === det.chosen);
+  const cand = det.cand.slice().sort((a, b) => Math.abs(b.s) - Math.abs(a.s));
+  for (const c of cand) {
+    const sel = c.axis.dot(det.axis) > 0.5;
     const cls = sel ? 'sel' : '';
-    s += '  <span class="' + cls + '">轴' + lbl(c.cand) + ' s=' + (c.s >= 0 ? '+' : '') + c.s.toFixed(2) + (sel ? ' ★' : '') + '</span>\n';
+    s += '  <span class="' + cls + '">轴' + lbl(c.axis) + ' s=' + (c.s >= 0 ? '+' : '') + c.s.toFixed(2) + (sel ? ' ★' : '') + '</span>\n';
   }
-  s += '转轴 = <span class="ax">轴' + lbl(det.chosen.cand) + '</span>  layer=' + det.layerCoord + '  sign=' + (det.sign > 0 ? '+1' : '-1') + '\n';
-  s += vizMoveMap(det.chosen.cand, det.layerCoord, det.sign);
+  s += '转轴 = <span class="ax">轴' + lbl(det.axis) + '</span>  layer=' + det.layerCoord + '  sign=' + (det.sign > 0 ? '+1' : '-1') + '\n';
+  s += vizMoveMap(det.axis, det.layerCoord, det.sign);
   vizPanel.innerHTML = s;
 }
 // 调试用：实时显示「当前这一步会被记成什么 moveCode、再 decode 回来后所选层是否一致」。
@@ -3679,7 +3363,7 @@ function vizMoveMap(axis, layerCoord, sign) {
     const sa = new Set(a);
     return b.every(c => sa.has(c));
   };
-  const live = selectMoved(axis, layerCoord);
+  const live = selectMovedMesh(axis, layerCoord);
   const code = moveCode(axis, layerCoord, sign);
   let s = '\n── 记录映射(调试) ──\n';
   s += 'live  axis=' + axisKey(axis) + '  layer=' + layerCoord + '  sign=' + (sign > 0 ? '+1' : '-1') + '\n';
@@ -3688,7 +3372,7 @@ function vizMoveMap(axis, layerCoord, sign) {
   s += 'moveCode = ' + code + '\n';
   const d = decodeMove(code);
   if (!d) { s += 'decode = <span style="color:#f55">动作码越界(已忽略)</span>\n'; return s; }
-  const back = selectMoved(d.axis, d.layer);
+  const back = selectMovedMesh(d.axis, d.layer);
   s += 'decode axis=' + axisKey(d.axis) + '  layer=' + d.layer + '  sign=' + (d.sign > 0 ? '+1' : '-1') + '\n';
   s += 'decode 选中块数 = ' + (back ? back.length : 0) + '\n';
   s += setEq(live, back)
@@ -3707,9 +3391,8 @@ function liveViz(drag3D, p, dx, dy, faceNormal) {
     det = pyraDetermine(PYRA_NORMALS[dragState.faceIdx], drag3D, p);
     if (VIZ) { renderVizPyra(det, drag3D, p); updateVizPanelPyra(det, drag3D); }
   } else if (MODE === 'cube') {
-    if (MESH_MODE && dragState.picked) det = cubeDetermineMesh(faceNormal, drag3D, p, dragState.picked);
-    else det = cubeDetermine(faceNormal, drag3D, dx, dy, p);
-    if (VIZ && !MESH_MODE) { renderVizCube(det, drag3D, p); updateVizPanelCube(det, drag3D); }
+    if (dragState.picked) det = cubeDetermineMesh(faceNormal, drag3D, p, dragState.picked);
+    if (VIZ && det) { renderVizCube(det, drag3D, p, faceNormal); updateVizPanelCube(det, drag3D); }
   }
   if (det) dragState.lastDet = det;
   return det;
@@ -3742,10 +3425,25 @@ function setPointer(e) {
 
 function getIntersect() {
   raycaster.setFromCamera(pointer, camera);
-  if (MESH_MODE && MODE === 'cube' && meshStickers.length) {
-    const hits = raycaster.intersectObjects(meshStickers, false);
+  if (meshStickers.length) {
+    // 递归含描边带子物体：点黑边(描边带)也要命中其所属贴纸、参与层选择判定。
+    // 正面性过滤：贴纸为双面材质且缝隙处可能命中背面贴纸，取第一个朝向相机(世界法线·视线<0)的命中；
+    // 若全为背面(缝隙看到的远端)，返回 null 不建立抓取，避免转错层。
+    const hits = raycaster.intersectObjects(meshStickers, true);
     if (!hits.length) return null;
-    return { point: hits[0].point.clone(), sticker: hits[0].object, object: hits[0].object };
+    const camPos = camera.position;
+    const N = new THREE.Matrix3();
+    for (const h of hits) {
+      let o = h.object;
+      while (o && !o.userData.isStickerMesh) o = o.parent; // 描边带子物体回溯到所属贴纸主体
+      if (!o) continue;
+      if (o.userData.isCenter) continue;   // 面心格不参与层选择，跳过其命中(全部命中皆面心则落空->拖拽视角)
+      o.updateWorldMatrix(true, false);
+      const wn = o.userData.faceNormal.clone().applyMatrix3(N.getNormalMatrix(o.matrixWorld)).normalize();
+      const viewDir = h.point.clone().sub(camPos).normalize();
+      if (wn.dot(viewDir) < 0) return { point: h.point.clone(), sticker: o, object: o };
+    }
+    return null;
   }
   const hits = raycaster.intersectObjects(cubies, true);
   if (!hits.length) return null;
@@ -3809,16 +3507,22 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   if (MESH_MODE && hit.object && hit.object.userData.isStickerMesh) {
     // 纯 mesh：直接用命中贴纸的法线/位置，无需按面法线近似
     dragState.picked = hit.object;
-    const snM = hit.object.userData.faceNormal.clone();
-    dragState.faceNormal = snM;
+    // 必须用命中面的【世界】法线：贴纸随魔方转动后，userData.faceNormal 只是建块时的局部法线，会失效
+    hit.object.updateWorldMatrix(true, false);
+    const localN = hit.face ? hit.face.normal : hit.object.userData.faceNormal;
+    const snM = localN.clone()
+      .applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize();
+    // 命中面法线本就是轴对齐单位向量(±1,0,0 之类)，舍入消除浮点噪声(2.22e-16)，避免透传到判定与日志
+    dragState.faceNormal = new THREE.Vector3(Math.round(snM.x), Math.round(snM.y), Math.round(snM.z));
     dragState.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(snM, hit.point);
-    // 五魔/金字塔：判定复用 megaDetermine/pyraDetermine，需要 faceIdx 与“抓取块所在层”的合成 cubie
+    // 保留命中交点 hit（含 .point：pointermove 需用其算世界拖拽向量），再附合成 cubie 供判定复用
+    dragState.startHit = hit;
     if (MODE === 'mega') {
       dragState.faceIdx = nearestMegaFace(snM);
-      dragState.startHit = { cubie: { userData: { initialCenter: hit.object.userData.initialCenter.clone() }, quaternion: hit.object.quaternion.clone() }, object: hit.object };
+      dragState.startHit.cubie = { userData: { initialCenter: hit.object.userData.initialCenter.clone() }, quaternion: hit.object.quaternion.clone() };
     } else if (MODE === 'pyra') {
       dragState.faceIdx = nearestPyraFace(snM);
-      dragState.startHit = { cubie: { userData: { initialCenter: hit.object.userData.initialCenter.clone() }, quaternion: hit.object.quaternion.clone() }, object: hit.object };
+      dragState.startHit.cubie = { userData: { initialCenter: hit.object.userData.initialCenter.clone() }, quaternion: hit.object.quaternion.clone() };
     }
     requestRender();
   } else {
@@ -3876,8 +3580,9 @@ renderer.domElement.addEventListener('pointermove', (e) => {
       dragState.lastDrag3D = drag3D.clone();
       dbg('drag3D=', drag3D.toArray().map(v=>v.toFixed(2)).join(','));
 
-      // 阈值仅用于判定“是否有意为之的拖动”，不在拖动中触发转动
-      const thr = MODE === 'mega' ? MEGA_DRAG_THRESHOLD : MODE === 'pyra' ? PYRA_DRAG_THRESHOLD : DRAG_THRESHOLD;
+      // 阈值仅用于判定"是否有意为之的拖动"，不在拖动中触发转动
+      const base = MODE === 'mega' ? MEGA_DRAG_THRESHOLD : MODE === 'pyra' ? PYRA_DRAG_THRESHOLD : ORDER * DRAG_THRESHOLD;
+      const thr = base / DRAG_SENS;   // DRAG_SENS 越大越灵敏
       if (drag3D.length() >= thr) dragState.validDrag = true;
 
       // 判定可视化：拖动过程中实时显示候选面/轴打分、选中转轴与转向（两种模式）
@@ -4058,7 +3763,7 @@ function moveTable() {
     for (const c of srcObjs) {
       // 层取值集合在转动下不变，直接读 initial（coords/slabs 不再随时间更新）
       const layer = (MODE === 'cube')
-        ? (MESH_MODE ? Math.round(c.userData.initialCenter.getComponent(ai)) : Math.round(c.userData.initialCoords.getComponent(ai)))
+        ? (MESH_MODE ? Math.round(2 * c.userData.initialCenter.getComponent(ai)) : Math.round(c.userData.initialCoords.getComponent(ai)))
         : c.userData.initialSlabs[ai];
       set.add(layer);
     }
@@ -4130,8 +3835,7 @@ function decodeMove(code) {
 const faceTag = (i) => '面' + MEGA_FACE_LABEL[i] + '(' + COLOR_NAME_BY_FACE[i] + ')';
 function logOperation(det, drag3D) {
   const t = timer.elapsed + (timer.running ? performance.now() - timer.start : 0);
-  const thr = MODE === 'mega' ? MEGA_DRAG_THRESHOLD : DRAG_THRESHOLD;
-  const e = { seq: opLog.length + 1, t, mode: MODE, dragLen: drag3D.length(), thr, valid: !!dragState.validDrag };
+  const e = { seq: opLog.length + 1, t, mode: MODE, dragLen: drag3D.length(), thr: ((MODE === 'mega' ? MEGA_DRAG_THRESHOLD : MODE === 'pyra' ? PYRA_DRAG_THRESHOLD : ORDER * DRAG_THRESHOLD) / DRAG_SENS), valid: !!dragState.validDrag };
   if (MODE === 'mega') {
     e.F = dragState.faceIdx;
     e.cand = det.cand.map(c => ({ i: c.i, s: c.s, sel: c.i === det.bestG })).sort((a, b) => b.s - a.s);
@@ -4149,11 +3853,15 @@ function logOperation(det, drag3D) {
     e.notation = notationOf(det.axis, 0, det.sign);
     e.code = moveCode(det.axis, det.layerCoord, det.sign);
   } else {
-    e.faceNormal = dragState.faceNormal ? dragState.faceNormal.toArray() : null;
-    e.notation = det.chosen ? notationOf(det.chosen.cand, det.layerCoord, det.sign) : '?';
-    e.code = det.chosen ? moveCode(det.chosen.cand, det.layerCoord, det.sign) : -1;
+    // 世界法线含浮点噪声(如 2.22e-16)，存档仅用于日志显示；四舍五入到整数避免轴[1,0,2e-16] 这类脏值
+    e.faceNormal = dragState.faceNormal ? dragState.faceNormal.toArray().map(v => Math.round(v)) : null;
+    // 立方体两种判定：经典 cubeDetermine 返回 {chosen, candidates}；mesh 的 cubeDetermineMesh 返回 {axis, cand}
+    const chosenAxis = det.chosen ? det.chosen.cand : det.axis;
+    e.notation = chosenAxis ? notationOf(chosenAxis, det.layerCoord, det.sign) : '?';
+    e.code = chosenAxis ? moveCode(chosenAxis, det.layerCoord, det.sign) : -1;
     e.sign = det.sign;
-    e.cand = (det.candidates || []).map(c => ({ label: axisKey(c.cand), s: c.s, sel: c === det.chosen }));
+    const candArr = det.candidates || det.cand || [];
+    e.cand = candArr.map(c => ({ label: axisKey(c.cand || c.axis), s: c.s, sel: det.chosen ? (c === det.chosen) : (det.axis && c.axis && Math.abs(c.axis.dot(det.axis)) > 0.5) }));
     e.bestG = null; e.vplusDot = null;
   }
   opLog.push(e);
@@ -4269,58 +3977,20 @@ function undoLast() {
 let anim = null; // 当前动画
 
 function startLayerRotation(axis, layerCoord, sign, record = true) {
-  if (MESH_MODE) { startLayerRotationMesh(axis, layerCoord, sign, record); return; }
-  if (isRotating) { dbg('skip, isRotating'); return; }
-  isRotating = true;
-
-  // 规范化：统一用正方向轴（+X/+Y/+Z）与 layer∈[0,ORDER-1]，避免同一物理层出现两种记号
-  const an = axisKey(axis);
-  if (an === '-1,0,0' || an === '0,-1,0' || an === '0,0,-1') {
-    axis = axis.clone().negate();
-    sign = -sign;
-    layerCoord = -layerCoord;
-  }
-  dbg('startLayerRotation axis=', axis.toArray().map(v=>v.toFixed(0)).join(','), 'layer=', layerCoord, 'sign=', sign);
-
-  if (record) {
-    if (moveCount === 0) resetRun(); // 首次操作重置计时起点
-    startRun();
-    addHistory(axis, layerCoord, sign);
-  }
-
-  const targetAngle = sign * turnAngle();
-  const moved = selectMoved(axis, layerCoord).map(c => ({
-    c, pos0: c.position.clone(), quat0: c.quaternion.clone()
-  }));
-  anim = { axis: axis.clone(), moved, angle: 0, target: targetAngle };
+  startLayerRotationMesh(axis, layerCoord, sign, record);
 }
 
-function finishRotation() {
-  const axis = anim.axis;
-  const qEnd = new THREE.Quaternion().setFromAxisAngle(axis, anim.target);
-  for (const m of anim.moved) {
-    // 最终位置/朝向直接算好；层归属不再维护，由 selectMoved 当场推出
-    m.c.position.copy(m.pos0).applyAxisAngle(axis, anim.target);
-    m.c.quaternion.copy(m.quat0).premultiply(qEnd);
-    snapToCanon(m.c); // 吸附回规范位姿，消除浮点累计误差（防体素漂移）
-  }
-  updateMatrixForMoved(anim.moved); // 增量更新颜色矩阵：仅旋转层
-  isRotating = false;
-  anim = null;
-  const solved = checkSolved();
-  // 撤销/返回后若又回到打乱态，需把计时重新启动（仅在会话仍进行中，避免打乱/恢复时误启动）
-  if (!solved && history.length > 0) startRun();
-}
+
 
 // ---------- 主循环 ----------
 let needsRender = true;        // 脏标记：画面/相机有变化时才重绘，空闲帧跳过渲染（省 GPU/电量）
 function requestRender() { needsRender = true; }
-// 旋转动画时长（毫秒），与刷新率无关：高刷屏不再“过快”、低刷屏不再“拖沓”
+// 旋转动画时长（毫秒），与刷新率无关：高刷屏不再"过快"、低刷屏不再"拖沓"
 const ROT_MS = 90;
 const _qAnim = new THREE.Quaternion(); // 复用临时四元数，避免每帧 new 产生 GC 抖动
 let _lastFrameT = 0;
-// 心跳兜底：脏标记的失败模式是“某变更点漏接 requestRender → 画面永久冻结”。
-// 这里每隔 RENDER_HEARTBEAT_MS 强制重绘一次，把最坏情况从“永久”降级为“最多卡约 1 秒后自愈”，
+// 心跳兜底：脏标记的失败模式是"某变更点漏接 requestRender → 画面永久冻结"。
+// 这里每隔 RENDER_HEARTBEAT_MS 强制重绘一次，把最坏情况从"永久"降级为"最多卡约 1 秒后自愈"，
 // 且空闲时每秒仅 1 帧，几乎零 GPU 开销，脏标记省电/省电的好处基本保留。
 const RENDER_HEARTBEAT_MS = 1000;
 let _lastRenderTime = 0;
@@ -4343,7 +4013,7 @@ function animate() {
       m.c.position.copy(m.pos0).applyAxisAngle(anim.axis, anim.angle);
       m.c.quaternion.copy(m.quat0).premultiply(_qAnim);
     }
-    if (done) { if (MESH_MODE && MODE === 'cube') finishRotationMesh(); else finishRotation(); }
+    if (done) finishRotationMesh();
   }
   // 空闲（无动画且画面无变化）时跳过渲染；心跳兜底确保漏接变更点时最多 1 秒自愈
   const heartbeat = (now - _lastRenderTime) >= RENDER_HEARTBEAT_MS;
@@ -4439,26 +4109,13 @@ document.getElementById('scramble').addEventListener('click', () => {
 });
 
 function waitRotate(axis, layer, sign, cb) {
-  if (MESH_MODE) {
-    // 纯 mesh：直接旋转贴纸 mesh + 吸附 + 增量更新颜色矩阵
-    const moved = selectMovedMesh(axis, layer);
-    const rot = new THREE.Matrix4().makeRotationAxis(axis, sign * turnAngle());
-    for (const c of moved) { c.applyMatrix4(rot); snapToCanonMesh(c); }
-    updateMatrixForMovedMesh(moved);
-    if (cb) setTimeout(cb, 30);
-    requestRender();
-    return;
-  }
-  // 立即旋转（无动画，直接设置），用于打乱/复原的批量操作
-  const moved = selectMoved(axis, layer);
+  // 纯 mesh：直接旋转贴纸 mesh + 吸附 + 增量更新颜色矩阵
+  const moved = selectMovedMesh(axis, layer);
   const rot = new THREE.Matrix4().makeRotationAxis(axis, sign * turnAngle());
-  for (const c of moved) {
-    c.applyMatrix4(rot);   // 旋转 group 的 position+quaternion；层归属由 selectMoved 当场推出，不再维护 coords/slabs
-    snapToCanon(c);        // 吸附回规范位姿，消除浮点累计误差（打乱/复原/恢复批量转动同样受益）
-  }
-  updateMatrixForMoved(moved); // 增量更新颜色矩阵：打乱/复原形如旋转层
+  for (const c of moved) { c.applyMatrix4(rot); snapToCanonMesh(c); }
+  updateMatrixForMovedMesh(moved);
   if (cb) setTimeout(cb, 30);
-  requestRender(); // 立即旋转（无动画）改了场景，需主动请求重绘（打乱/复原批量转动）
+  requestRender();
 }
 
 document.getElementById('reset').addEventListener('click', () => {
@@ -4483,6 +4140,33 @@ document.getElementById('bgColor').addEventListener('input', (e) => {
   scene.background = new THREE.Color(e.target.value);
   requestRender();
 });
+
+// ---------- 拖拽灵敏度弹窗（统一调节三种模式，对应屏幕拖拽距离） ----------
+(function setupSensDialog() {
+  const mask = document.getElementById('sensMask');
+  const range = document.getElementById('sensRange');
+  const valEl = document.getElementById('sensVal');
+  const btn = document.getElementById('sensBtn');
+  const done = document.getElementById('sensDone');
+  const reset = document.getElementById('sensReset');
+  if (!mask || !range || !valEl || !btn) return;
+  const fmt = (v) => '×' + v.toFixed(2);
+  function sync() {
+    range.value = String(DRAG_SENS);
+    valEl.textContent = fmt(DRAG_SENS);
+  }
+  function apply() {
+    DRAG_SENS = parseFloat(range.value);
+    if (!isFinite(DRAG_SENS)) DRAG_SENS = 1;
+    valEl.textContent = fmt(DRAG_SENS);
+    saveDragSens();
+  }
+  btn.addEventListener('click', () => { sync(); mask.classList.add('show'); });
+  range.addEventListener('input', apply);            // 拖动时实时生效并保存
+  reset.addEventListener('click', () => { range.value = '1'; apply(); });
+  done.addEventListener('click', () => mask.classList.remove('show'));
+  mask.addEventListener('click', (e) => { if (e.target === mask) mask.classList.remove('show'); });
+})();
 
 // ---------- 版本（阶数）切换 ----------
 function setOrder(n) {
@@ -4812,13 +4496,10 @@ window.addEventListener('resize', () => {
       var restored = false;
       if (window.__MDEBUG) console.log('[AMS] MODE', MODE, 'ms?', !!ms, 'ms.matrix?', !!(ms && ms.matrix), 'matrixLen', (ms && ms.matrix) ? ms.matrix.length : -1, 'mver', ms && ms.matrixVer);
       // 兼容性校验：矩阵须带当前版本号且每面长度等于当前槽位数。
-      // 旧版本（不同 cell 数 / 槽位排序）矩阵若直接贴图会“以错养错”永久固化错误配色，
+      // 旧版本（不同 cell 数 / 槽位排序）矩阵若直接贴图会"以错养错"永久固化错误配色，
       // 故不兼容时放弃该矩阵、复位为复原态（干净），待本次结束落盘写入正确格式。
       if (ms.matrix && ms.matrixVer === COLOR_MATRIX_VER && matrixShapeOk(ms.matrix, MODE)) {
-        if (MESH_MODE) restored = meshPaintFromMatrix(ms.matrix);
-        else if (MODE === 'cube') restored = cubePaintFromMatrix(ms.matrix);
-        else if (MODE === 'mega') restored = megaPaintFromMatrix(ms.matrix);
-        else restored = pyraPaintFromMatrix(ms.matrix);
+        restored = meshPaintFromMatrix(ms.matrix);
       }
       if (restored) setCurrentMatrix(ms.matrix); // 直接引用存档矩阵，省去重扫（与贴图结果一致）
       if (window.__MDEBUG) console.log('[AMS] after paint restored =', restored);
@@ -4919,9 +4600,9 @@ window.addEventListener('resize', () => {
   }
 
   // 钩子：每次转动完成（含打乱 / 撤销）后保存
-  if (typeof window.finishRotation === 'function') {
-    var _fr = window.finishRotation;
-    window.finishRotation = function () { var r = _fr.apply(this, arguments); saveSoon(); return r; };
+  if (typeof window.finishRotationMesh === 'function') {
+    var _fr = window.finishRotationMesh;
+    window.finishRotationMesh = function () { var r = _fr.apply(this, arguments); saveSoon(); return r; };
   }
   // 阶数切换后保存
   if (typeof window.setOrder === 'function') {
