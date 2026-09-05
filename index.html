@@ -1464,7 +1464,7 @@ const MEGA_DRAG_THRESHOLD = 0.4;   // 触发转面所需的最小世界空间拖
 // 0.68 时心块约占面 38%，棱块/角块宽）
 const MEGA_LAYER_RATIO = 0.68;
 const MEGA_SHRINK = 1.0;           // 不收缩：块间正好贴合、无黑色缝隙（与立方体一致，v1.2.21）
-const MEGA_STICKER_GAP = 0.055;    // 贴纸沿面内边向中心固定距离内缩（统一黑边宽度，消除中心五边形缝偏宽）
+const MEGA_STICKER_GAP_BASE = 0.055; // 五魔贴纸固定距离内缩基准（3 阶时的 gap，高阶按 3/order 缩放，避免高阶面片被黑边吞没）
 const MEGA_STICKER_LIFT = 0.008;   // 贴纸沿法线抬起，避免与本体共面闪烁
 const MEGA_FACE_LABEL = ['A','B','C','D','E','F','G','H','I','J','K','L'];
 const HEX_NAME = {           // 颜色 hex → 中文名（用于 HUD 面标签）
@@ -2129,6 +2129,8 @@ function buildMegaminx() {
   MEGA_LAYER_DOT = 0.70;                            // 兜底用的余弦阈值（coords 是单位向量）
   // 缓存层结构，供 megaSlabOf 与层判定复用
   MEGA_RIN = rIn; MEGA_DELTA = delta; MEGA_K = K; MEGA_T = t; MEGA_AXES = axes;
+  // 贴纸黑边按阶数缩放：3 阶用 MEGA_STICKER_GAP_BASE，高阶面片小、gap 同比缩小
+  const stickerGap = MEGA_STICKER_GAP_BASE * 3 / MEGA_ORDER;
   MEGA_FACE_AXIS = new Array(faces.length).fill(null);
   axes.forEach((ax, ai) => { MEGA_FACE_AXIS[ax.a] = { ai, sign: 1 }; MEGA_FACE_AXIS[ax.b] = { ai, sign: -1 }; });
 
@@ -2226,7 +2228,7 @@ function buildMegaminx() {
       fc.multiplyScalar(1 / facePts.length);
       const inset = facePts.map(p => {
         const dir = p.clone().sub(fc); dir.normalize();
-        return p.clone().addScaledVector(dir, -MEGA_STICKER_GAP).addScaledVector(n, MEGA_STICKER_LIFT);
+        return p.clone().addScaledVector(dir, -stickerGap).addScaledVector(n, MEGA_STICKER_LIFT);
       });
       const col = isGrey ? MEGA_GREY : MEGA_FACE_COLOR[bi];
       const m = new THREE.Mesh(fanGeometry(inset), megaMat(col));
