@@ -88,7 +88,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 · 工程说明</h1>
-  <span class="ver">app-version 1.2.24</span>
+  <span class="ver">app-version 1.2.25</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、三种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -402,6 +402,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">15. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>1.2.25</code></td><td><strong>流畅度优化（渲染循环）</strong>：<code>animate</code> / <code>applyView</code> 每帧 <code>new</code> 的临时对象（<code>Vector3</code> / <code>Quaternion</code>）提升为模块级复用（<code>_viewOff</code> / <code>_qAnim</code>），消除连续转视角 / 层旋转时的 GC 抖动；旋转动画由「每帧固定比例 <code>target*0.2</code>」改为<strong>基于时间步长</strong>（固定 <code>ROT_MS=90ms</code>），与刷新率无关——高刷屏不再转得过快、低刷屏不再发拖，手感一致。纯性能优化，行为与判定结果不变。</td></tr>
     <tr><td><code>1.2.24</code></td><td><strong>复原判定复用常驻颜色矩阵 `_matrix`，消除每步重复遍历色块</strong>：<code>checkSolved</code> 及各模式判定改为直接读取转动时由 <code>updateMatrixForMoved</code> 增量维护的 <code>_matrix</code>（与快照/存档同源），不再每步遍历全部 cubie×贴纸做 <code>applyQuaternion</code> + 面索引 + <code>Set</code> 去重。数据来源统一、逻辑更清晰，高阶层数下减少一次 O(块×贴纸) 遍历。纯工程优化，不影响交互手感与判定结果。</td></tr>
     <tr><td><code>1.2.23</code></td><td><strong>修复「模式切换时视角被重置」回归</strong>：v1.2.22 引入常驻缓存后，<code>setMode</code> 命中缓存（跳过 <code>applyModeState</code>）时，其无条件调用的 <code>fitCamera()</code> 会把相机朝向重置回默认 <code>CAMERA_DIR</code>，导致切换模式视角跳回默认。改为 <code>fitCamera(true)</code>：保留当前视角朝向、仅按新模式尺寸重算观察距离（适应屏幕），与 v1.2.22 之前（由 <code>applyModeState</code> 的 <code>fitCamera(true)</code> 保留朝向）的行为一致。显式「重置视角」按钮与「清除存档」仍按预期重置朝向，未改动。</td></tr>
     <tr><td><code>1.2.22</code></td><td><strong>三种魔方对象常驻内存、模式切换瞬时无卡顿</strong>：<code>buildPuzzle()</code> 引入按「模式 + 阶数 + 配色」签名的缓存层（<code>modeBuilds</code>）。首次访问某配置才 <code>new</code> 几何并涂色、由 <code>applyModeState</code> 按存档恢复；再次切回直接 <code>detachActiveObjects</code> + <code>attachEntry</code> 换挂几何并恢复全套易失全局变量（阶数/配色全局、<code>_matrix</code> 颜色矩阵、<code>history</code>/<code>scrambleMoves</code> 历史步、步数、计时、外壳），跳过重建与重贴，消除切模式掉帧。<strong>修复「旧缓存复活」类回归</strong>：缓存引入后，曾访问过的高阶或旧配色会把清除前的打乱态留存内存，导致「清除存档后加阶数」「切回旧阶数/旧配色」时命中旧缓存、显出已清除的进度。新增 <code>clearPuzzleCacheForMode(mode)</code> 在 <code>clearSave()</code>、<code>setOrder()</code>、<code>schemeSwitch()</code> 三处均作废该模式名下全部阶数/配色缓存，使同模式内的任意配置变化都重建为全新复原态；跨模式切换（cube/mega/pyra）仍保留各自进度、瞬时常驻（由 <code>setMode</code> 的 <code>snapshotActiveMode</code> 负责，未改动）。</td></tr>

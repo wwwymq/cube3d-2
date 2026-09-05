@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.24" name="app-version">
+<meta content="1.2.25" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1372,9 +1372,10 @@ const ROT_SPEED = 0.01; // 每像素旋转弧度
 const viewDrag = { active: false, mode: null, lastX: 0, lastY: 0, pinchDist: 0 };
 const touchPoints = new Map(); // pointerId -> {x,y}，用于双指捏合/质心
 
+const _viewOff = new THREE.Vector3(); // 复用临时量，避免每帧 new 产生 GC 抖动
 function applyView() {
-  const off = new THREE.Vector3(0, 0, viewDist).applyQuaternion(viewQuat);
-  camera.position.copy(VIEW_TARGET).add(off);
+  _viewOff.set(0, 0, viewDist).applyQuaternion(viewQuat);
+  camera.position.copy(VIEW_TARGET).add(_viewOff);
   camera.quaternion.copy(viewQuat); // 相机本地 -Z 指向 VIEW_TARGET，故直接套用朝向
 }
 function setViewFromCamera() {
@@ -3659,19 +3660,27 @@ function finishRotation() {
 }
 
 // ---------- 主循环 ----------
+// 旋转动画时长（毫秒），与刷新率无关：高刷屏不再“过快”、低刷屏不再“拖沓”
+const ROT_MS = 90;
+const _qAnim = new THREE.Quaternion(); // 复用临时四元数，避免每帧 new 产生 GC 抖动
+let _lastFrameT = 0;
 function animate() {
   requestAnimationFrame(animate);
+  const now = performance.now();
+  let dt = _lastFrameT ? now - _lastFrameT : 16.7;
+  _lastFrameT = now;
+  if (dt > 100) dt = 100; // 后台标签页回到前台后防止单帧巨步
   if (anim) {
-    const step = anim.target * 0.2;
+    const step = anim.target * (dt / ROT_MS);
     anim.angle += step;
     let done = false;
     if (Math.abs(anim.angle) >= Math.abs(anim.target)) {
       anim.angle = anim.target; done = true;
     }
-    const q = new THREE.Quaternion().setFromAxisAngle(anim.axis, anim.angle);
+    _qAnim.setFromAxisAngle(anim.axis, anim.angle);
     for (const m of anim.moved) {
       m.c.position.copy(m.pos0).applyAxisAngle(anim.axis, anim.angle);
-      m.c.quaternion.copy(m.quat0).premultiply(q);
+      m.c.quaternion.copy(m.quat0).premultiply(_qAnim);
     }
     if (done) finishRotation();
   }
