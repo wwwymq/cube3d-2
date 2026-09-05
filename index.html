@@ -223,7 +223,7 @@
       <span class="order-unit">配色</span>
     </div>
   </div>
-  <div class="hint">左键/单指在魔方表面拖动转动某一层 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放 · 按 V 开关判定可视化(VIZ)</div>
+  <div class="hint">左键/单指在魔方表面拖动转动某一层 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放 · 按 V 开启判定可视化(VIZ，默认关)</div>
   <div class="stats">
     <div class="chip">时间 <b id="time">00:00</b></div>
     <div class="chip">步数 <b id="moves">0</b></div>
@@ -3136,8 +3136,8 @@ const dragState = { down: false, startNDC: null, startHit: null, moved: false, f
 let isRotating = false; // 动画进行中
 function dbg(...args) { if (!VIZ) return; console.log('[dbg]', ...args); }
 
-// ---------- 判定可视化（默认开启，按 V 或 ?viz=0 关闭） ----------
-let VIZ = !/[?&]viz=0/.test(location.search); // 默认开启；?viz=0 关闭
+// ---------- 判定可视化（默认关闭，按 V 或 ?viz=1 开启） ----------
+let VIZ = /[?&]viz=1/.test(location.search); // 默认关闭；?viz=1 开启
 const vizPanel = document.getElementById('vizPanel');
 const vizGroup = new THREE.Group();
 scene.add(vizGroup);
