@@ -30,6 +30,14 @@ python3 -m http.server 8123
 
 ## 版本
 
+- v1.2.31
+  - 金字塔贴纸缝宽对齐立方体 / 五魔方：`PYRA_STICKER_INSET` 0.88→0.93（贴纸占面 93%、留 7% 黑边），三模式黑边现统一为同款细线观感。
+- v1.2.28
+  - **三模式贴纸黑边统一细化**：此前三模式贴纸缝宽不一致（立方体 0.86、五魔方比例内缩使中心五边形缝偏宽约 1.7–2.5 倍、金字塔 0.82），逐项收窄、统一为细线。
+    - **五魔方固定距离内缩**：贴纸内缩由「按各自尺寸比例」改为「固定世界距离 `MEGA_STICKER_GAP=0.055`」，任意相邻两贴纸黑缝恒为 `2×erode`、处处相等（中心五边形缝不再偏宽）；并新增 `dedupePlanes` 去除「最外层切平面与外壳面重合」产生的重复平面，每个 facelet 不再被画两遍（贴纸数减半、draw call 减半）。
+    - **立方体** `stickerGeo` 0.86→0.93，缝宽 `(1-s)×CELL = 0.07`（曾试 0.95 棱线过细、回退定 0.93）。
+    - **金字塔** `PYRA_STICKER_INSET` 0.82→0.93，与立方体同占 93%、留 7% 边。
+  - 纯视觉调整，转动 / 判定 / 复原逻辑不变。
 - v1.2.26
   - **空闲帧不再无谓渲染（脏标记优化）**：主循环引入 `needsRender` 脏标记，仅当发生交互（转视角 / 拖拽 / 缩放 / 键盘 / resize / 背景色）、动画进行中、或程序化状态变更（`buildPuzzle` / `setMode` / `setOrder` / `repaintSolved` / `applyModeState` / `waitRotate` 打乱复原 / `schemeSwitch` 等）时才调用 `renderer.render`，空闲时跳过渲染，节省 GPU / 电量。已覆盖全量画布变更入口：所有事件监听（pointerdown/move/up、wheel、keydown、resize、背景色 `input`）、`waitRotate`（打乱/复原批量转动无动画直改场景）、`applyModeState`（启动早期/异步恢复）、`window load` 二次适配，以及 `visibilitychange` 回到前台（避免离屏清空后黑屏）。初始 `needsRender=true` 保证首帧与恢复态正常绘制。纯性能优化，行为与判定结果不变。
 - v1.2.27
