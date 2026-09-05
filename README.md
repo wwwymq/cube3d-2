@@ -124,7 +124,7 @@ python3 -m http.server 8123
 ## 实现说明
 
 - 单一透视相机（`THREE.PerspectiveCamera`），近大远小效果。
-- 每个 cubie 为一个 `BoxGeometry`，表面贴 `PlaneGeometry` 彩色贴纸；贴纸间距露出近黑底色（`0x080808`）形成网格黑边。
+- 每个 cubie 为一个 `BoxGeometry`，表面贴 `PlaneGeometry` 彩色贴纸；贴纸间距露出近黑底色（`0x080808`）形成网格黑边。三模式贴纸黑边由各自统一内缩机制生成、缝宽一致：立方体 `stickerGeo = PlaneGeometry(0.93*CELL)`（贴纸占格 93%，缝 `(1-0.93)*CELL`）；五魔方固定世界距离内缩 `MEGA_STICKER_GAP=0.055`、`dedupePlanes` 去除与外壳面重合的重复切平面（每个 facelet 只画一遍），任意相邻两贴纸缝恒 `2×erode` 处处相等；金字塔比例内缩 `PYRA_STICKER_INSET=0.93`（贴纸占面 93%、留 7% 边）。
 - `fitCamera` 动态测量顶部栏与底部面板的真实占高（含安全区），反推相机后退距离，并动态设置 `near/far` 防止高阶被远裁剪面截断。
 - 阶数切换时重建魔方并重置记录/计时。
 - 存档：独立脚本块包装 `setOrder` / `finishRotation` / `setMode` 在每次变更后落盘（防抖 200ms）。启动 `startupRestore()` 先即时恢复一遍，App Inventor 下再轮询 WebViewString 最多约 3.6s 等待 App 侧写入。**紧凑存档**：`saveState` 写 `matrix`（颜色矩阵快照）+ `history`/`scramble` 动作码 + 元信息，不写逐块浮点坐标；恢复时由 `applyModeState` 用 `cubePaintFromMatrix` 按矩阵贴图到标准位白色方块重建状态（与正式转动数学一致、无漂移、不重放历史），旧存档若含逐块坐标且矩阵缺失则回退到逐块坐标恢复。持久化层（`rawGet/rawSet/rawRemove`）会优先检测 `window.AppInventor`：存在则使用 WebViewString 桥接，否则回退 `localStorage`，业务代码无需区分。
