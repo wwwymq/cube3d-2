@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.33" name="app-version">
+<meta content="1.2.34" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1609,13 +1609,16 @@ function buildCube(order) {
 }
 }
 
-// ============ 统一渲染层（unified body 原型，立方体，?unified=1 开启）============
+// ============ 统一渲染层（unified body 原型，?unified=1 开启，支持 cube/mega/pyra）============
 // 模型（与旧渲染的关键差别）：
 //  · 本体 = 1 个永久正多面体几何，构建一次后永不变动、永不重建。
+//      cube=Box(ORDER)；mega=十二面体壳；pyra=四面体壳（均为转动不变量）。
 //  · 贴纸 = 1 个合并几何体，顶点位置固定为「求解态网格」。一次整步转动把动层格子精确
 //    映射到同层的其它格子上，故**网格本身是转动不变量**；转动改变的只有「图案」= 顶点色。
 //  · 动画期：本体用 2 组裁剪面临时切开（几何体零改动），动层贴纸用 aMove 属性在顶点
 //    着色器里临时旋转。两者都在 finishRotation 复位 —— 所以 finishRotation 完全不碰几何体。
+//  注意：每片贴纸顶点数不再固定为 6（mega 五边形→9、pyra 三角→3），fi/cell 按 MODE 复用
+//  *WriteSticker 语义，保证与内存颜色矩阵 _matrix 的索引一致。
 const UNIFIED = /[?&]unified=1/.test(location.search);
 
 const unifiedGroup = new THREE.Group();
@@ -1623,9 +1626,9 @@ cubeGroup.add(unifiedGroup);
 
 const uni = {
   ready: false,
-  geo: null, stickerMesh: null,
+  geo: null, stickerMesh: null, faceToSticker: [],
   bodyMain: null, bodyB: null, bodyMoving: null,
-  stickerInfo: [],   // [{fi, cell, v0}] —— 每片贴纸固定 6 个顶点
+  stickerInfo: [],   // [{fi, cell, v0, vn}] —— vn=每片顶点数（cube 6 / mega 9 / pyra 3）
   cubieStart: [],    // cubie 索引 -> 顶点起始下标
   cubieCount: [],    // cubie 索引 -> 顶点数
   aMove: null, moveAttr: null, colorAttr: null,
@@ -1684,27 +1687,24 @@ function disposeUnified() {
     unifiedGroup.remove(o);
   }
   uni.ready = false;
-  uni.stickerInfo = []; uni.cubieStart = []; uni.cubieCount = [];
+  uni.stickerInfo = []; uni.cubieStart = []; uni.cubieCount = []; uni.faceToSticker = [];
   uni.stickerMesh = uni.bodyMain = uni.bodyB = uni.bodyMoving = null;
   uni.geo = null; uni.aMove = null; uni.moveAttr = null; uni.colorAttr = null;
 }
 
-// 按当前 cubies 装配统一渲染资产（仅立方体）
+// 按当前 cubies 装配统一渲染资产（cube / mega / pyra）
 function buildUnified() {
   disposeUnified();
-  if (!UNIFIED || MODE !== 'cube') return;
+  if (!UNIFIED || (MODE !== 'cube' && MODE !== 'mega' && MODE !== 'pyra')) return;
   renderer.localClippingEnabled = true;
-
-  const src = (stickerGeo.index ? stickerGeo.toNonIndexed() : stickerGeo)
-    .attributes.position.array;          // 每片贴纸固定 6 个顶点
-  const VERTS_PER_STICKER = 6;
 
   scene.updateMatrixWorld(true);
   const invRoot = new THREE.Matrix4().copy(cubeGroup.matrixWorld).invert();
   const tmpM = new THREE.Matrix4(), nrmM = new THREE.Matrix3();
   const v = new THREE.Vector3(), nrm = new THREE.Vector3(), co = new THREE.Vector3();
 
-  const pos = [], nor = [], col = [];
+  const pos = [], nor = [], col = [], faceToSticker = [];
+  let totalTris = 0;
 
   for (let ci = 0; ci < cubies.length; ci++) {
     const c = cubies[ci];
@@ -1712,20 +1712,40 @@ function buildUnified() {
     uni.cubieStart[ci] = pos.length / 3;
     for (const ch of c.children) {
       if (!ch.userData.isSticker) continue;
+      const chGeo = ch.geometry.index ? ch.geometry.toNonIndexed() : ch.geometry;
+      const src = chGeo.attributes.position.array;
+      const vn = src.length / 3;                       // 每片顶点数：cube 6 / mega 9 / pyra 3
       tmpM.multiplyMatrices(invRoot, ch.matrixWorld);
       nrmM.getNormalMatrix(tmpM);
-      nrm.set(0, 0, 1).applyMatrix3(nrmM).normalize();
-      const fi = cubeFaceIndex(nrm);
-      co.copy(c.position).multiplyScalar(2);
-      const cell = fi >= 0 ? cubeCellOf(fi, co.x, co.y, co.z) : -1;
-      const v0 = pos.length / 3;
-      for (let k = 0; k < VERTS_PER_STICKER; k++) {
+      // 法线：cube 用几何局部 (0,0,1) 变换；mega/pyra 用贴纸自带 localNormal（fanGeometry 非 (0,0,1)）
+      if (MODE === 'cube') nrm.set(0, 0, 1).applyMatrix3(nrmM).normalize();
+      else nrm.copy(ch.userData.localNormal).applyQuaternion(c.quaternion).normalize();
+      // fi / cell：按模式复用 *WriteSticker 的语义，保证与内存颜色矩阵 _matrix 的索引一致
+      let fi = -1, cell = -1;
+      if (MODE === 'cube') {
+        fi = cubeFaceIndex(nrm);
+        co.copy(c.position).multiplyScalar(2);
+        cell = fi >= 0 ? cubeCellOf(fi, co.x, co.y, co.z) : -1;
+      } else if (MODE === 'mega') {
+        fi = nearestMegaFace(nrm);
+        const p = ch.userData.localCenter.clone().applyQuaternion(c.quaternion).normalize();
+        cell = faceCellOf(MEGA_FACE_CELLS[fi], p);
+      } else {
+        fi = nearestPyraFace(nrm);
+        const p = ch.userData.localCenter.clone().applyQuaternion(c.quaternion).normalize();
+        cell = faceCellOf(PYRA_FACE_CELLS[fi], p);
+      }
+      const v0 = pos.length / 3, sIdx = uni.stickerInfo.length;
+      for (let k = 0; k < vn; k++) {
         v.set(src[k * 3], src[k * 3 + 1], src[k * 3 + 2]).applyMatrix4(tmpM);
         pos.push(v.x, v.y, v.z);
         nor.push(nrm.x, nrm.y, nrm.z);
         col.push(1, 1, 1);
       }
-      uni.stickerInfo.push({ fi, cell, v0 });
+      const tris = vn / 3;                            // 该片占用的三角形数
+      for (let t = 0; t < tris; t++) faceToSticker[totalTris + t] = sIdx;
+      totalTris += tris;
+      uni.stickerInfo.push({ fi, cell, v0, vn });
     }
     uni.cubieCount[ci] = pos.length / 3 - uni.cubieStart[ci];
   }
@@ -1741,12 +1761,17 @@ function buildUnified() {
 
   uni.geo = geo;
   uni.colorAttr = geo.attributes.color;
+  uni.faceToSticker = faceToSticker;
 
   uni.stickerMesh = new THREE.Mesh(geo, uniStickerMaterial());
   unifiedGroup.add(uni.stickerMesh);
 
-  // 本体：一份几何 + 三个材质变体（主 / B 半 / 动层），共享同一 BoxGeometry
-  const bodyGeo = new THREE.BoxGeometry(ORDER, ORDER, ORDER);
+  // 本体：一份几何 + 三个材质变体（主 / B 半 / 动层），共享同一几何。
+  // cube=Box；mega=十二面体壳；pyra=四面体壳（均为永久几何，转动不变量）
+  let bodyGeo;
+  if (MODE === 'cube') bodyGeo = new THREE.BoxGeometry(ORDER, ORDER, ORDER);
+  else if (MODE === 'mega') bodyGeo = new THREE.DodecahedronGeometry(MEGA_RIN / 0.7947);
+  else bodyGeo = new THREE.TetrahedronGeometry(PYRA_ROUT * 3);
   uni.bodyMain = new THREE.Mesh(bodyGeo, uniBodyMaterial());
   uni.bodyB = new THREE.Mesh(bodyGeo, uniBodyMaterial());
   uni.bodyMoving = new THREE.Mesh(bodyGeo, uniBodyMaterial());
@@ -1756,6 +1781,9 @@ function buildUnified() {
 
   // 旧的分块网格保留在 cubies[] 里继续承担逻辑职责，但不再参与渲染
   for (const c of cubies) c.visible = false;
+  // 统一层已有自己的本体外壳，隐藏普通层的中央灰色芯（否则被包在外壳内、多余）
+  if (MEGA_SHELL) MEGA_SHELL.visible = false;
+  if (PYRA_SHELL) PYRA_SHELL.visible = false;
 
   uni.ready = true;
   updateUnifiedColors();
@@ -1769,7 +1797,7 @@ function updateUnifiedColors() {
     const col = (_matrix && _matrix[s.fi]) ? _matrix[s.fi][s.cell] : null;
     if (col == null || col < 0) { c.setRGB(1, 1, 1); }
     else c.setHex(col);
-    for (let k = 0; k < 6; k++) {
+    for (let k = 0; k < s.vn; k++) {
       const o = (s.v0 + k) * 3;
       arr[o] = c.r; arr[o + 1] = c.g; arr[o + 2] = c.b;
     }
@@ -1789,8 +1817,15 @@ function unifiedRotStart(axis, layerCoord, moved) {
   }
   uni.moveAttr.needsUpdate = true;
 
-  // 动层占据的平板：center = layerCoord/2，厚 1（cubie 边长）
-  const lo = layerCoord / 2 - 0.5, hi = layerCoord / 2 + 0.5;
+  // 动层 slab：cube 用层坐标；mega/pyra 用选中层 cubie 在轴方向投影范围定边界
+  let lo, hi;
+  if (MODE === 'cube') { lo = layerCoord / 2 - 0.5; hi = layerCoord / 2 + 0.5; }
+  else {
+    let mn = Infinity, mx = -Infinity;
+    for (const m of moved) { const d = m.c.position.dot(axis); if (d < mn) mn = d; if (d > mx) mx = d; }
+    if (!isFinite(mn)) { lo = -0.5; hi = 0.5; }
+    else { const center = (mn + mx) / 2, half = Math.max((mx - mn) / 2, 0.001); lo = center - half - 0.06; hi = center + half + 0.06; }
+  }
   uni.planeLo.set(new THREE.Vector3(-axis.x, -axis.y, -axis.z), lo);  // -u·x + lo >= 0
   uni.planeHi.set(new THREE.Vector3(axis.x, axis.y, axis.z), -hi);    //  u·x - hi >= 0
   uni.bodyMain.material.clippingPlanes = [uni.planeLo];
@@ -1832,16 +1867,35 @@ function cubeCellAt(fi, px, py, pz) {
   return cl(r) * ORDER + cl(c);
 }
 
-// 当前哪个 cubie 的贴纸占据格子 (fi, cell)（与 cubeWriteSticker 同一套 (面,槽) 判定，保证一致）
+// 给定面 fi 的槽位射线数组 dirs 与某方向 p，返回最近射线下标（与 *WriteSticker 的 cell 计算一致）
+function faceCellOf(dirs, p) {
+  if (!dirs) return -1;
+  let bi = -1, bd = -2;
+  for (let i = 0; i < dirs.length; i++) { const d = p.dot(dirs[i]); if (d > bd) { bd = d; bi = i; } }
+  return bi;
+}
+
+// 当前哪个 cubie 的贴纸占据格子 (fi, cell)（与 *WriteSticker 同一套 (面,槽) 判定，保证一致）
 function unifiedCubieAtCell(fi, cell) {
-  const n = new THREE.Vector3(), co = new THREE.Vector3();
   for (const c of cubies) {
-    co.copy(c.position).multiplyScalar(2);
     for (const ch of c.children) {
       if (!ch.userData.isSticker) continue;
-      n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
-      if (cubeFaceIndex(n) !== fi) continue;
-      if (cubeCellOf(fi, co.x, co.y, co.z) === cell) return c;
+      const n = ch.userData.localNormal.clone().applyQuaternion(c.quaternion);
+      let fi2, cell2;
+      if (MODE === 'cube') {
+        fi2 = cubeFaceIndex(n);
+        const co = c.position.clone().multiplyScalar(2);
+        cell2 = cubeCellOf(fi2, co.x, co.y, co.z);
+      } else if (MODE === 'mega') {
+        fi2 = nearestMegaFace(n);
+        const p = ch.userData.localCenter.clone().applyQuaternion(c.quaternion).normalize();
+        cell2 = faceCellOf(MEGA_FACE_CELLS[fi2], p);
+      } else {
+        fi2 = nearestPyraFace(n);
+        const p = ch.userData.localCenter.clone().applyQuaternion(c.quaternion).normalize();
+        cell2 = faceCellOf(PYRA_FACE_CELLS[fi2], p);
+      }
+      if (fi2 === fi && cell2 === cell) return c;
     }
   }
   return null;
@@ -1851,14 +1905,25 @@ function unifiedCubieAtCell(fi, cell) {
 function unifiedCubieAtHit(hit) {
   let fi = -1, cell = -1;
   if (hit.object === uni.stickerMesh && hit.faceIndex != null) {
-    const s = uni.stickerInfo[Math.floor(hit.faceIndex / 2)]; // 每片贴纸 = 2 个三角形
+    const si = uni.faceToSticker[hit.faceIndex];   // 三角形 -> 所属贴片（每片顶点数不再固定为 2 三角）
+    const s = si != null ? uni.stickerInfo[si] : null;
     if (s) { fi = s.fi; cell = s.cell; }
   }
   if (fi < 0 && hit.face && hit.face.normal) {
-    const f = cubeFaceIndex(hit.face.normal);
+    let f = -1;
+    if (MODE === 'cube') f = cubeFaceIndex(hit.face.normal);
+    else if (MODE === 'mega') f = nearestMegaFace(hit.face.normal);
+    else f = nearestPyraFace(hit.face.normal);
     if (f >= 0) {
-      const p = unifiedGroup.worldToLocal(hit.point.clone()).multiplyScalar(2);
-      fi = f; cell = cubeCellAt(f, p.x, p.y, p.z);
+      if (MODE === 'cube') {
+        const p = unifiedGroup.worldToLocal(hit.point.clone()).multiplyScalar(2);
+        fi = f; cell = cubeCellAt(f, p.x, p.y, p.z);
+      } else {
+        // 外壳（本体）命中：交点方向近似为该面某贴纸中心方向，取最近槽位
+        const p = unifiedGroup.worldToLocal(hit.point.clone()).normalize();
+        const dirs = (MODE === 'mega') ? MEGA_FACE_CELLS[f] : PYRA_FACE_CELLS[f];
+        fi = f; cell = faceCellOf(dirs, p);
+      }
     }
   }
   if (fi < 0 || cell < 0) return null;
