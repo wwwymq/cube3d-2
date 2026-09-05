@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.23" name="app-version">
+<meta content="1.2.24" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -2499,19 +2499,14 @@ function pyraDetermine(nF, drag3D, p) {
   return { nF, cand, bestG: bestVi, axis, center: PYRA_FACE_CENTER[fi], vPlus, sign, layerCoord, valid };
 }
 
+// 金字塔复原判定：四个面各自的槽位颜色须一致（金字塔无灰块参与判定）
 function checkSolvedPyra() {
-  const buckets = PYRA_NORMALS.map(() => new Set());
-  const n = new THREE.Vector3();
-  for (const c of cubies) {
-    for (const child of c.children) {
-      if (!child.userData.isSticker) continue;
-      n.copy(child.userData.localNormal).applyQuaternion(c.quaternion);
-      let bi = -1, bd = 0.99;
-      for (let i = 0; i < 4; i++) { const d = n.dot(PYRA_NORMALS[i]); if (d > bd) { bd = d; bi = i; } }
-      if (bi >= 0) buckets[bi].add(child.userData.color);
-    }
+  for (let f = 0; f < _matrix.length; f++) {
+    const arr = _matrix[f];
+    if (!arr || arr.length === 0) return false;
+    const c0 = arr[0];
+    for (let i = 1; i < arr.length; i++) if (arr[i] !== c0) return false;
   }
-  for (const b of buckets) if (b.size > 1) return false;
   return true;
 }
 
@@ -3690,43 +3685,41 @@ updateModeUI();
 animate();
 
 // ---------- 按钮功能 ----------
+// 判定复用常驻颜色矩阵 _matrix（与快照/存档同源）：每次转动由 updateMatrixForMoved 增量刷新，
+// 结构变化（构建/配色/阶数/复原重涂）已 rebuildMatrix。此处兜底重建一次，避免重复遍历色块做判定。
 function checkSolved() {
+  if (!_matrix || _matrixDirty) rebuildMatrix();
   let solved;
-  if (MODE === 'mega') solved = checkSolvedMega();
-  else if (MODE === 'pyra') solved = checkSolvedPyra();
-  else {
-    // 判定复原：六个面各自的贴纸颜色必须一致（纯色魔方，无视块姿态/内部置换）
-    const buckets = [new Set(), new Set(), new Set(), new Set(), new Set(), new Set()];
-    const n = new THREE.Vector3();
-    for (const c of cubies) {
-      for (const ch of c.children) {
-        if (!ch.userData.isSticker) continue;
-        n.copy(ch.userData.localNormal).applyQuaternion(c.quaternion);
-        const fi = cubeFaceIndex(n);
-        if (fi < 0) continue;
-        buckets[fi].add(ch.userData.color);
-      }
-    }
-    solved = true;
-    for (const b of buckets) if (b.size > 1) { solved = false; break; }
-  }
+  if (MODE === 'cube') solved = checkSolvedCube();
+  else if (MODE === 'mega') solved = checkSolvedMega();
+  else solved = checkSolvedPyra();
   if (solved) stopRun(); // 复原成功停止计时
   return solved;
 }
+// 立方体：六个面各自的槽位颜色须一致（纯色魔方，无视块姿态/内部置换）
+function checkSolvedCube() {
+  for (let f = 0; f < 6; f++) {
+    const arr = _matrix[f];
+    if (!arr || arr.length === 0) return false;
+    const c0 = arr[0];
+    for (let i = 1; i < arr.length; i++) if (arr[i] !== c0) return false;
+  }
+  return true;
+}
 
-// 五魔方复原判定：12 个面各自的 11 张贴纸颜色必须一致
+// 五魔方复原判定：12 个面各自的槽位颜色须一致；灰块中心（MEGA_GREY）不参与判定（与旧逻辑跳过整块等价）
 function checkSolvedMega() {
-  const buckets = MEGA_NORMALS.map(() => new Set());
-  const n = new THREE.Vector3();
-  for (const c of cubies) {
-    if (c.userData.isGrey) continue; // 灰块不参与复原判定（否则每面都会混入灰色而永远判未复原）
-    for (const child of c.children) {
-      if (!child.userData.isSticker) continue;
-      n.copy(child.userData.localNormal).applyQuaternion(c.quaternion);
-      buckets[nearestMegaFace(n)].add(child.userData.color);
+  for (let f = 0; f < _matrix.length; f++) {
+    const arr = _matrix[f];
+    if (!arr || arr.length === 0) return false;
+    let c0 = -1;
+    for (let i = 0; i < arr.length; i++) {
+      const col = arr[i];
+      if (col === MEGA_GREY) continue; // 灰块中心不参与判定
+      if (c0 < 0) c0 = col;
+      else if (col !== c0) return false;
     }
   }
-  for (const b of buckets) if (b.size > 1) return false;
   return true;
 }
 

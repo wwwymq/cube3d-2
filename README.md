@@ -30,6 +30,8 @@ python3 -m http.server 8123
 
 ## 版本
 
+- v1.2.24
+  - **复原判定复用常驻颜色矩阵 `_matrix`，消除每步重复遍历色块**：`checkSolved` 及各模式判定改为直接读取转动时由 `updateMatrixForMoved` 增量维护的 `_matrix`（与快照/存档同源），不再每步遍历全部 cubie×贴纸做 `applyQuaternion` + 面索引 + `Set` 去重。数据来源统一、逻辑更清晰，高阶层数下减少一次 O(块×贴纸) 遍历。纯工程优化，不影响交互手感与判定结果。
 - v1.2.23
   - **修复「模式切换时视角被重置」回归**：v1.2.22 引入常驻缓存后，`setMode` 命中缓存（跳过 `applyModeState`）时其无条件调用的 `fitCamera()` 会把相机朝向重置回默认 `CAMERA_DIR`，导致切换模式视角跳回默认。改为 `fitCamera(true)`：保留当前视角朝向、仅按新模式尺寸重算观察距离（**适应屏幕，不重置视角**），与 v1.2.22 之前（由 `applyModeState` 的 `fitCamera(true)` 保留朝向）的行为一致。显式「重置视角」按钮与「清除存档」仍按预期重置朝向，未改动。
 - v1.2.22
