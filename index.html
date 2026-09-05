@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.28" name="app-version">
+<meta content="1.2.29" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1433,7 +1433,7 @@ function makeMaterials(stickers) {
 const CELL = 1.0;              // 单个小方块边长（世界单位），与坐标步长一致避免层间缝隙
 const DRAG_THRESHOLD = CELL;   // 触发旋转所需的最小拖拽距离（超过一个方块）
 const cubieGeo = new THREE.BoxGeometry(CELL, CELL, CELL);
-const stickerGeo = new THREE.PlaneGeometry(0.93 * CELL, 0.93 * CELL);
+const stickerGeo = new THREE.PlaneGeometry(0.95 * CELL, 0.95 * CELL);
 const cubies = [];        // 所有小方块
 const cubeGroup = new THREE.Group();
 scene.add(cubeGroup);
