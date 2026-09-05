@@ -3174,6 +3174,7 @@ function buildPuzzle() {
     buildCanonTable();
     buildOrientationGroup();
     buildUnified(); // 统一渲染层：换挂几何后重新装配（本体 + 合并贴纸）
+    requestRender(); // 换挂后画面已变，主动请求重绘（否则要等心跳兜底）
     return;
   }
   // 全新构建（同 setMode / setOrder / 配色切换 / 首次访问）
@@ -3196,6 +3197,7 @@ function buildPuzzle() {
   saveEntryObjects(e);
   activeSig = sig; liveAttached = true;
   lastBuildWasCached = false;
+  requestRender(); // 重建后画面已变，主动请求重绘（否则要等心跳兜底）
 }
 // 当前模式下的单步转角
 function turnAngle() { return MODE === 'mega' ? MEGA_TURN : MODE === 'pyra' ? PYRA_TURN : Math.PI / 2; }
