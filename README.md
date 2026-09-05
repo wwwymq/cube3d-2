@@ -32,6 +32,8 @@ python3 -m http.server 8123
 
 - v1.2.26
   - **空闲帧不再无谓渲染（脏标记优化）**：主循环引入 `needsRender` 脏标记，仅当发生交互（转视角 / 拖拽 / 缩放 / 键盘 / resize / 背景色）、动画进行中、或程序化状态变更（`buildPuzzle` / `setMode` / `setOrder` / `repaintSolved` / `applyModeState` / `waitRotate` 打乱复原 / `schemeSwitch` 等）时才调用 `renderer.render`，空闲时跳过渲染，节省 GPU / 电量。已覆盖全量画布变更入口：所有事件监听（pointerdown/move/up、wheel、keydown、resize、背景色 `input`）、`waitRotate`（打乱/复原批量转动无动画直改场景）、`applyModeState`（启动早期/异步恢复）、`window load` 二次适配，以及 `visibilitychange` 回到前台（避免离屏清空后黑屏）。初始 `needsRender=true` 保证首帧与恢复态正常绘制。纯性能优化，行为与判定结果不变。
+- v1.2.27
+  - **主循环心跳兜底重绘（脏标记安全网）**：在 `v1.2.26` 脏标记基础上新增 `RENDER_HEARTBEAT_MS=1000` 心跳——主循环记录上次实际出图时间 `_lastRenderTime`，若距上次渲染已超过 1 秒（`heartbeat = now - _lastRenderTime >= 1000`），无论 `needsRender` 是否为真都强制 `renderer.render` 一次。目的：脏标记的**唯一风险**是「某画布变更点漏接 `requestRender()` → 画面永久冻结」，心跳把最坏情况从「永久」降级为「最多卡约 1 秒后自动自愈」；空闲时每秒仅补 1 帧，GPU 开销可忽略，脏标记省电/省 GPU 的好处基本保留。正常路径（有动画/有变更）仍按需渲染，心跳仅在「长时间没画过」时兜底。纯健壮性优化，行为与判定结果不变。
 - v1.2.25
   - **流畅度优化（渲染循环）**：`animate` / `applyView` 每帧 `new` 的临时对象（`Vector3` / `Quaternion`）提升为模块级复用（`_viewOff` / `_qAnim`），消除连续转视角 / 层旋转时的 GC 抖动；旋转动画由「每帧固定比例 `target*0.2`」改为**基于时间步长**（固定 `ROT_MS=90ms`），与刷新率无关——高刷屏不再转得过快、低刷屏（30Hz）不再发拖，手感一致。纯性能优化，行为与判定结果不变。
 - v1.2.24
