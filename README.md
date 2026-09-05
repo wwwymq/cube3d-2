@@ -30,6 +30,8 @@ python3 -m http.server 8123
 
 ## 版本
 
+- v1.2.32
+  - **切换 / 换配色低端机专项优化**：修复「模式切换、五魔方换 6/12 色在低端设备上延迟更严重」的回归。① 立方体统一渲染的贴纸 / 本体材质改为复用单例（`uniStickerMaterial` / `uniBodyMaterial(slot)`），不再每次进 cube 重编译 shader（`disposeUnified` 也不再 dispose 共享材质），消除低端 GPU 反复编译卡顿；② 五魔方几何（`makeDodecahedron` + 面采样 + 凸包切块）与配色无关，按阶数缓存（`megaGeoCache`），换 6/12 色只重跑「第二遍」建 Mesh。实测阶数 5 换配色从约 60ms 降至约 8ms（≈7.5× 提速），cube 重进从 ~3ms 降至 ~0.5ms。转动 / 判定 / 复原逻辑不变。
 - v1.2.31
   - 金字塔贴纸缝宽对齐立方体 / 五魔方：`PYRA_STICKER_INSET` 0.88→0.93（贴纸占面 93%、留 7% 黑边），三模式黑边现统一为同款细线观感。
 - v1.2.28
