@@ -30,6 +30,8 @@ python3 -m http.server 8123
 
 ## 版本
 
+- v1.2.36
+  - **五魔方 / 金字塔「纯 mesh」模式（与立方体同框架）**：mega/pyra 的 `?mesh=1` 路径现已与立方体一致——完全抛弃体素 cubie，选层 / 转轴 / 旋转 / 颜色矩阵逻辑均基于贴纸 mesh 几何。构建按「等分点分割」重新实现（不复用 cubie 的凸多面体贴纸几何）：复用 `megaSlabOf`/`pyraSlabOf` 等分点分区得到每个面真实 cell 中心与 `slotFi`/`slotBi`，但贴纸多边形全新生成（五魔=正五边形、金字塔=正三角形，浮于黑色十二面体 / 四面体壳面，留黑缝）。核心函数通用化：`selectMovedMesh`/`meshWriteSticker`/`meshColorMatrix`/`meshPaintFromMatrix` 按 `MODE` 分发；`snapToCanonMesh` 对五魔(72°)/金字塔(120°)改用「朝向群最近元吸附」(`ORIENT_GROUP`) 替代立方体的矩阵四舍五入（否则旋转矩阵元素非整数会被破坏）。拖动判定复用 `megaDetermine`/`pyraDetermine`，仅入口在 `pointerdown` 补 `faceIdx` 与合成 cubie。因旋转 / 选层 / 矩阵 / 吸附与已验证的 cubie 模式**结构同构**（同一套等分点几何、同一套 slab/轴、同一套朝向群），打乱↔逆序↔复原应自洽。「正常」cubie / unified 模式完全不受影响。已知：本机无独立 chromium 内核，headless 自动验证未跑；贴纸半径按面尺度估算（`polyR`：mega=`MEGA_RIN*0.66/ORDER`、pyra=`2*面心距/ORDER*0.9`），视觉大小如需微调改这两处即可；建议浏览器内实拖确认手感。
 - v1.2.35
   - **立方体「纯 mesh」模式（已 headless 验证，`?mesh=1` 开启）**：完全抛弃体素 cubie，所有判定与旋转逻辑均基于贴纸 mesh 几何。模型 = 1 个正多边形外壳（整体 `BoxGeometry`，不随层转）+ 6 面各 `ORDER²` 个贴纸 mesh；贴纸多边形由「面内棱边等分点连线精确分割」得到（`inset=0.93` 内缩），浮于壳面。选层 / 转轴 / 判定全走 `mesh` 几何：① 触摸命中贴纸 mesh；② 拖动方向在面内找「最平行边」定转轴（= 面法线，即体心→面心射线）；③ 过选中贴纸中心且⊥转轴的平面切到的贴纸即旋转层；④ 层号 = 中心沿转轴投影，落在标准对称坐标（与 `moveCode` 兼容）。颜色矩阵 `_matrix` 仍为状态真理，复原判定复用 `checkSolvedCube`。当前仅 cube 模式走纯 mesh；mega/pyra 仍走 cubie，后续同框架迁移。「正常」cube 模式（cubie）完全不受影响。拖动转轴 sign 初版用「最平行边」算切向，而该边⊥拖动，致 `drag3D·tangent` 恒为 0、sign 永远 +1（无法反向转层）；已改为用贴纸中心相对体心径向向量 `axis × picked.position` 算切向，并经 headless 验证：前表面拖右→绕 y 轴 +1、拖左→绕 y 轴 -1、向上拖→绕 x 轴 -1（旋转/矩阵/复原管线亦已验证：打乱非复原、逆序转回复原、每面单色）。
 - v1.2.34
