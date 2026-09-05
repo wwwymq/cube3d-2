@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="1.2.34" name="app-version">
+<meta content="1.2.35" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1609,6 +1609,178 @@ function buildCube(order) {
 }
 }
 
+// ============ cube 纯 mesh 方案（?mesh=1：抛弃体素，正多边形壳 + 棱边等分点连线精确分割贴纸）============
+// 模型 = 一个整体黑色立方体壳（不随层转）+ 6×ORDER² 个独立贴纸 mesh（正多边形小片）。
+// 状态/判定 = 颜色矩阵 _matrix（贴纸格 → 颜色），与现状 cube 颜色矩阵模型一致。
+// 选层/转轴（平面相交选层）：转轴 = 体心→（与选中贴纸最平行边垂直的轴所对应的对面）心 射线 = 该轴；
+//   选层 = 过选中贴纸中心、⊥转轴的平面切到的同层贴纸；层号 = 选中贴纸中心沿转轴投影。
+let MESH_MODE = /[?&]mesh=1/.test(location.search);
+let meshStickers = [];      // cube 纯 mesh 贴纸（一级对象，无 cubie）
+let meshShell = null;       // 正多边形外壳（整体，不随层转）
+let meshGroup = null;
+let MESH_CANON = [];        // 规范中心集合（吸附用）
+const MESH_FACE_NORMALS = [
+  new THREE.Vector3(1,0,0), new THREE.Vector3(-1,0,0),
+  new THREE.Vector3(0,1,0), new THREE.Vector3(0,-1,0),
+  new THREE.Vector3(0,0,1), new THREE.Vector3(0,0,-1),
+];
+const MESH_FACE_COLORS = [
+  FACE_COLORS.right, FACE_COLORS.left, FACE_COLORS.up,
+  FACE_COLORS.down, FACE_COLORS.front, FACE_COLORS.back,
+];
+function buildCubeMesh(order) {
+  ORDER = order;
+  if (!meshGroup) { meshGroup = new THREE.Group(); scene.add(meshGroup); }
+  for (const s of meshStickers) { meshGroup.remove(s); s.geometry.dispose(); s.material.dispose(); }
+  meshStickers = [];
+  if (meshShell) { meshGroup.remove(meshShell); meshShell.geometry.dispose(); meshShell.material.dispose(); meshShell = null; }
+  // 外壳：整体黑色立方体，半尺寸 = (ORDER-1)/2 + 0.5 = ORDER/2；贴纸浮于表面 +0.5
+  meshShell = new THREE.Mesh(new THREE.BoxGeometry(ORDER, ORDER, ORDER),
+    new THREE.MeshLambertMaterial({ color: INNER }));
+  meshGroup.add(meshShell);
+  const inset = 0.93, cellHalf = 0.5, lift = 0.5; // 格半宽0.5，贴纸浮于表面0.5
+  for (let fi = 0; fi < 6; fi++) {
+    const n = MESH_FACE_NORMALS[fi];
+    const { u, w } = faceBasis(n);
+    const col = MESH_FACE_COLORS[fi];
+    for (let r = 0; r < ORDER; r++) {
+      for (let c = 0; c < ORDER; c++) {
+        // 棱边等分点连线：该面 [-1,1] 局部坐标被精确切成 ORDER×ORDER 格，再内缩 inset 得贴纸多边形
+        const a0 = -1 + 2*c/ORDER, a1 = -1 + 2*(c+1)/ORDER;
+        const b0 = -1 + 2*r/ORDER, b1 = -1 + 2*(r+1)/ORDER;
+        const ia0 = a0 + (a1-a0)*(1-inset)/2, ia1 = a1 - (a1-a0)*(1-inset)/2;
+        const ib0 = b0 + (b1-b0)*(1-inset)/2, ib1 = b1 - (b1-b0)*(1-inset)/2;
+        // 格中心世界坐标（格宽=1，沿各轴 = worldOf）：mesh.position 即格中心 → 2*position 落标准对称坐标
+        const gu = worldOf(r), gw = worldOf(c);
+        const center = n.clone().multiplyScalar((ORDER-1)/2)
+          .add(u.clone().multiplyScalar(gu)).add(w.clone().multiplyScalar(gw));
+        // 局部顶点（相对 center）：面内格多边形(×cellHalf) + 法线抬起 lift（贴在壳面）
+        const facePts = [[ia0,ib0],[ia1,ib0],[ia1,ib1],[ia0,ib1]];
+        const local = facePts.map(([a,b]) => u.clone().multiplyScalar(a*cellHalf)
+          .add(w.clone().multiplyScalar(b*cellHalf)).add(n.clone().multiplyScalar(lift)));
+        const geo = new THREE.BufferGeometry().setFromPoints([
+          local[0], local[1], local[2], local[0], local[2], local[3]
+        ]);
+        geo.computeVertexNormals();
+        const mat = new THREE.MeshLambertMaterial({ color: col, side: THREE.DoubleSide,
+          polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+        const sMesh = new THREE.Mesh(geo, mat);
+        sMesh.position.copy(center);
+        // 纯面内边方向（用于“最平行边”判定，不含法线抬起分量）
+        const faceEdges = [[ia0,ib0,ia1,ib0],[ia1,ib0,ia1,ib1],[ia1,ib1,ia0,ib1],[ia0,ib1,ia0,ib0]]
+          .map(([e0,f0,e1,f1]) => u.clone().multiplyScalar((e1-e0)*cellHalf).add(w.clone().multiplyScalar((f1-f0)*cellHalf)));
+        sMesh.userData = {
+          isStickerMesh: true, faceIndex: fi, faceNormal: n.clone(),
+          initialCenter: center.clone(),
+          cell: r*ORDER + c, solvedColor: col, color: col,
+          normal: n.clone(),
+          edges: faceEdges,
+        };
+        meshGroup.add(sMesh);
+        meshStickers.push(sMesh);
+      }
+    }
+  }
+  MESH_CANON = meshStickers.map(s => s.userData.initialCenter.clone());
+}
+function cubeDetermineMesh(faceNormal, drag3D, p, picked) {
+  const axes = [new THREE.Vector3(1,0,0), new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,1)];
+  const candidates = axes.filter(a => Math.abs(a.dot(faceNormal)) < 0.5); // 面内两轴
+  // 选中贴纸多边形上最平行 drag3D（已在面平面内）的边
+  let bestE = null, bestDot = -1;
+  for (const e of picked.userData.edges) {
+    const el = e.clone(); const len = el.length(); if (len < 1e-9) continue;
+    el.multiplyScalar(1/len);
+    const d = Math.abs(el.dot(drag3D));
+    if (d > bestDot) { bestDot = d; bestE = el; }
+  }
+  // 转轴 = 面内与最平行边最垂直的轴（即该边对应的“对面心”轴）
+  let axis = candidates[0], bestPerp = Infinity;
+  for (const cand of candidates) {
+    const perp = Math.abs(cand.dot(bestE));
+    if (perp < bestPerp) { bestPerp = perp; axis = cand; }
+  }
+  // sign：让贴纸绕 axis 转时切向跟随 drag3D（待 headless 验证，必要时翻转）
+  const tangent = new THREE.Vector3().crossVectors(axis, bestE).normalize();
+  const sign = (drag3D.dot(tangent) >= 0) ? 1 : -1;
+  const layerCoord = Math.round(2 * picked.position.dot(axis));
+  return { axis: axis.clone(), sign, layerCoord, valid: true, picked };
+}
+function selectMovedMesh(axis, layerCoord) {
+  const out = [], lc = Math.round(layerCoord);
+  for (const s of meshStickers) if (Math.round(2 * s.position.dot(axis)) === lc) out.push(s);
+  return out;
+}
+function snapToCanonMesh(s) {
+  let bp = MESH_CANON[0], bd = Infinity;
+  for (const p of MESH_CANON) { const d = s.position.distanceToSquared(p); if (d < bd) { bd = d; bp = p; } }
+  s.position.copy(bp);
+  const m = new THREE.Matrix4().makeRotationFromQuaternion(s.quaternion);
+  const e = m.elements;
+  for (let i = 0; i < 16; i++) e[i] = Math.round(e[i]);
+  s.quaternion.setFromRotationMatrix(m);
+}
+function meshWorldNormal(s) { return s.userData.normal.clone().applyQuaternion(s.quaternion); }
+function cubeWriteStickerMesh(M, s) {
+  const n = meshWorldNormal(s);
+  const fi = cubeFaceIndex(n);
+  if (fi < 0) return;
+  const co = s.position.clone().multiplyScalar(2);
+  const cell = cubeCellOf(fi, co.x, co.y, co.z);
+  M[fi][cell] = s.userData.color;
+}
+function cubeColorMatrixMesh() {
+  const M = [[],[],[],[],[],[]].map(() => new Array(ORDER*ORDER).fill(-1));
+  for (const s of meshStickers) cubeWriteStickerMesh(M, s);
+  return M;
+}
+function updateMatrixForMovedMesh(moved) {
+  if (!_matrix) { _matrix = cubeColorMatrixMesh(); _matrixDirty = false; return; }
+  for (const m of moved) { const s = (m && m.c) ? m.c : m; cubeWriteStickerMesh(_matrix, s); }
+  _matrixDirty = false;
+}
+function cubePaintFromMatrixMesh(M) {
+  if (!M || M.length !== 6) return false;
+  for (let f = 0; f < 6; f++) if (!M[f] || M[f].length !== ORDER*ORDER) return false;
+  for (const s of meshStickers) {
+    s.position.copy(s.userData.initialCenter);
+    s.quaternion.identity();
+    const col = M[s.userData.faceIndex][s.userData.cell];
+    if (col == null || col < 0) return false;
+    s.userData.color = col;
+    s.material.color.set(col);
+  }
+  return true;
+}
+function startLayerRotationMesh(axis, layerCoord, sign, record = true) {
+  if (isRotating) { dbg('skip, isRotating'); return; }
+  isRotating = true;
+  const an = axisKey(axis);
+  if (an === '-1,0,0' || an === '0,-1,0' || an === '0,0,-1') { axis = axis.clone().negate(); sign = -sign; layerCoord = -layerCoord; }
+  if (record) {
+    if (moveCount === 0) resetRun();
+    startRun();
+    addHistory(axis, layerCoord, sign);
+  }
+  const targetAngle = sign * turnAngle();
+  const moved = selectMovedMesh(axis, layerCoord).map(c => ({ c, pos0: c.position.clone(), quat0: c.quaternion.clone() }));
+  anim = { axis: axis.clone(), moved, angle: 0, target: targetAngle };
+}
+function finishRotationMesh() {
+  const axis = anim.axis;
+  const qEnd = new THREE.Quaternion().setFromAxisAngle(axis, anim.target);
+  for (const m of anim.moved) {
+    m.c.position.copy(m.pos0).applyAxisAngle(axis, anim.target);
+    m.c.quaternion.copy(m.quat0).premultiply(qEnd);
+    snapToCanonMesh(m.c);
+  }
+  updateMatrixForMovedMesh(anim.moved);
+  isRotating = false;
+  anim = null;
+  const solved = checkSolved();
+  if (!solved && history.length > 0) startRun();
+}
+
 // ============ 统一渲染层（unified body 原型，?unified=1 开启，支持 cube/mega/pyra）============
 // 模型（与旧渲染的关键差别）：
 //  · 本体 = 1 个永久正多面体几何，构建一次后永不变动、永不重建。
@@ -2172,7 +2344,8 @@ function pyraWriteSticker(M, c) {
 }
 // 全量重建当前模式内存矩阵：构建 / 配色切换 / 阶数变化 / 复原重绘后调用
 function rebuildMatrix() {
-  if (MODE === 'cube') _matrix = cubeColorMatrix();
+  if (MESH_MODE && MODE === 'cube') _matrix = cubeColorMatrixMesh(); // 纯 mesh：读贴纸 mesh，cubies 为空
+  else if (MODE === 'cube') _matrix = cubeColorMatrix();
   else if (MODE === 'mega') _matrix = megaColorMatrix();
   else _matrix = pyraColorMatrix();
   _matrixDirty = false;
@@ -2195,6 +2368,17 @@ function updateMatrixForMoved(moved) {
 
 // 复位到复原态：复位几何 + 重涂初始颜色（颜色矩阵模型下贴纸颜色会被改写，必须能回到初始色）
 function repaintSolved() {
+  if (MESH_MODE && MODE === 'cube') {
+    for (const s of meshStickers) {
+      s.position.copy(s.userData.initialCenter);
+      s.quaternion.identity();
+      s.userData.color = s.userData.solvedColor;
+      s.material.color.set(s.userData.solvedColor);
+    }
+    _matrix = cubeColorMatrixMesh();
+    requestRender();
+    return;
+  }
   for (const c of cubies) {
     c.position.copy(c.userData.initialPos);
     c.quaternion.copy(c.userData.initialQuat);
@@ -3228,6 +3412,7 @@ function cacheOnlyOnePerMode(sig) {
 }
 
 function buildPuzzle() {
+  if (MESH_MODE && MODE === 'cube') { buildCubeMesh(ORDER); _matrix = cubeColorMatrixMesh(); _matrixDirty = false; requestRender(); return; }
   const sig = puzzleSig();
   const cached = modeBuilds[sig];
   if (cached && cached.cubies && cached.cubies.length) {
@@ -3560,8 +3745,9 @@ function liveViz(drag3D, p, dx, dy, faceNormal) {
     det = pyraDetermine(PYRA_NORMALS[dragState.faceIdx], drag3D, p);
     if (VIZ) { renderVizPyra(det, drag3D, p); updateVizPanelPyra(det, drag3D); }
   } else if (MODE === 'cube') {
-    det = cubeDetermine(faceNormal, drag3D, dx, dy, p);
-    if (VIZ) { renderVizCube(det, drag3D, p); updateVizPanelCube(det, drag3D); }
+    if (MESH_MODE && dragState.picked) det = cubeDetermineMesh(faceNormal, drag3D, p, dragState.picked);
+    else det = cubeDetermine(faceNormal, drag3D, dx, dy, p);
+    if (VIZ && !MESH_MODE) { renderVizCube(det, drag3D, p); updateVizPanelCube(det, drag3D); }
   }
   if (det) dragState.lastDet = det;
   return det;
@@ -3601,6 +3787,11 @@ function getIntersect() {
     const cubie = unifiedCubieAtHit(hits[0]);
     if (!cubie) return null;
     return { point: hits[0].point.clone(), cubie, object: hits[0].object };
+  }
+  if (MESH_MODE && MODE === 'cube' && meshStickers.length) {
+    const hits = raycaster.intersectObjects(meshStickers, false);
+    if (!hits.length) return null;
+    return { point: hits[0].point.clone(), sticker: hits[0].object, object: hits[0].object };
   }
   const hits = raycaster.intersectObjects(cubies, true);
   if (!hits.length) return null;
@@ -3661,6 +3852,14 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   dragState.startNDC = pointer.clone();
   dragState.startHit = hit;
   clearViz();
+  if (MESH_MODE && MODE === 'cube' && hit.object && hit.object.userData.isStickerMesh) {
+    // 纯 mesh：直接用命中贴纸的法线/位置，无需按面法线近似
+    dragState.picked = hit.object;
+    const snM = hit.object.userData.faceNormal.clone();
+    dragState.faceNormal = snM;
+    dragState.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(snM, hit.point);
+    requestRender();
+  } else {
   // 记录被点中面的法线与所在平面（用于后续 3D 拖拽求交）
   const sp = hit.point;
   let sn;
@@ -3688,6 +3887,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   dragState.faceNormal = sn;
   dragState.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(sn, sp);
   requestRender();
+  }
 }, true);
 
 renderer.domElement.addEventListener('pointermove', (e) => {
@@ -3760,7 +3960,8 @@ function endPointer(e) {
   if (activeTouches.size === 0) { controls.enabled = true; viewDrag.active = false; } // 恢复视角控制
   // 拖动中已实时显示判定；松开时再真正触发转动
   if (wasDown && dragState.validDrag && det && det.valid) {
-    if (MODE === 'mega') startLayerRotation(det.axis, det.layerCoord, det.sign);
+    if (MESH_MODE && MODE === 'cube' && det.picked) startLayerRotationMesh(det.axis, det.layerCoord, det.sign);
+    else if (MODE === 'mega') startLayerRotation(det.axis, det.layerCoord, det.sign);
     else if (MODE === 'pyra') startLayerRotation(det.axis, det.layerCoord, det.sign);
     else startLayerRotation(det.chosen.cand, det.layerCoord, det.sign);
     // 记录本次操作的拖动 + 判定信息，便于交流
@@ -3889,11 +4090,14 @@ function moveTable() {
     : axes.map(a => a.u.clone());
   const nAxes = axisVecs.length;
   const perAxis = [];
+  const srcObjs = (MESH_MODE && MODE === 'cube') ? meshStickers : cubies;
   for (let ai = 0; ai < nAxes; ai++) {
     const set = new Set();
-    for (const c of cubies) {
+    for (const c of srcObjs) {
       // 层取值集合在转动下不变，直接读 initial（coords/slabs 不再随时间更新）
-      const layer = (MODE === 'cube') ? Math.round(c.userData.initialCoords.getComponent(ai)) : c.userData.initialSlabs[ai];
+      const layer = (MODE === 'cube')
+        ? (MESH_MODE && MODE === 'cube' ? Math.round(c.userData.initialCenter.getComponent(ai)) : Math.round(c.userData.initialCoords.getComponent(ai)))
+        : c.userData.initialSlabs[ai];
       set.add(layer);
     }
     perAxis.push([...set].sort((a, b) => a - b));
@@ -4103,6 +4307,7 @@ function undoLast() {
 let anim = null; // 当前动画
 
 function startLayerRotation(axis, layerCoord, sign, record = true) {
+  if (MESH_MODE && MODE === 'cube') { startLayerRotationMesh(axis, layerCoord, sign, record); return; }
   if (isRotating) { dbg('skip, isRotating'); return; }
   isRotating = true;
 
@@ -4178,7 +4383,7 @@ function animate() {
       m.c.position.copy(m.pos0).applyAxisAngle(anim.axis, anim.angle);
       m.c.quaternion.copy(m.quat0).premultiply(_qAnim);
     }
-    if (done) finishRotation(); // 内部清空 anim，故用 wasActive 判定本帧是否需渲染末帧
+    if (done) { if (MESH_MODE && MODE === 'cube') finishRotationMesh(); else finishRotation(); }
     else if (uni.ready) {       // 统一渲染层：只改 uniform 与动层本体朝向，不重建任何几何
       uni.uAngle.value = anim.angle;
       uni.bodyMoving.quaternion.setFromAxisAngle(anim.axis, anim.angle);
@@ -4278,6 +4483,16 @@ document.getElementById('scramble').addEventListener('click', () => {
 });
 
 function waitRotate(axis, layer, sign, cb) {
+  if (MESH_MODE && MODE === 'cube') {
+    // 纯 mesh：直接旋转贴纸 mesh + 吸附 + 增量更新颜色矩阵
+    const moved = selectMovedMesh(axis, layer);
+    const rot = new THREE.Matrix4().makeRotationAxis(axis, sign * turnAngle());
+    for (const c of moved) { c.applyMatrix4(rot); snapToCanonMesh(c); }
+    updateMatrixForMovedMesh(moved);
+    if (cb) setTimeout(cb, 30);
+    requestRender();
+    return;
+  }
   // 立即旋转（无动画，直接设置），用于打乱/复原的批量操作
   const moved = selectMoved(axis, layer);
   const rot = new THREE.Matrix4().makeRotationAxis(axis, sign * turnAngle());
@@ -4645,7 +4860,7 @@ window.addEventListener('resize', () => {
       // 旧版本（不同 cell 数 / 槽位排序）矩阵若直接贴图会“以错养错”永久固化错误配色，
       // 故不兼容时放弃该矩阵、复位为复原态（干净），待本次结束落盘写入正确格式。
       if (ms.matrix && ms.matrixVer === COLOR_MATRIX_VER && matrixShapeOk(ms.matrix, MODE)) {
-        if (MODE === 'cube') restored = cubePaintFromMatrix(ms.matrix);
+        if (MODE === 'cube') restored = MESH_MODE ? cubePaintFromMatrixMesh(ms.matrix) : cubePaintFromMatrix(ms.matrix);
         else if (MODE === 'mega') restored = megaPaintFromMatrix(ms.matrix);
         else restored = pyraPaintFromMatrix(ms.matrix);
       }
