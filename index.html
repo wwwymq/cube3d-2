@@ -60,6 +60,19 @@
   .modal .tip { color: #9aa6d6; font-size: 12px; margin: 8px 0 14px; }
   .modal .acts { display: flex; gap: 8px; justify-content: flex-end; }
   .modal .acts .btn { flex: 0 0 auto; min-width: 72px; }
+  /* 打乱/耗时操作时的全屏透明锁定层：拦截一切点击，带超时自动释放防死锁 */
+  .busy-mask {
+    display: none; position: fixed; inset: 0; z-index: 45;
+    background: rgba(10,12,28,0.12); cursor: progress;
+    align-items: center; justify-content: center;
+  }
+  .busy-mask.show { display: flex; }
+  .busy-mask .tip {
+    padding: 8px 16px; border-radius: 999px;
+    background: rgba(20,23,46,.85); border: 1px solid rgba(255,255,255,.12);
+    color: #cfe; font: 13px/1.4 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    backdrop-filter: blur(4px);
+  }
 
   .topbar {
     position: relative; order: 1; width: 100%; z-index: 10;
@@ -260,7 +273,8 @@
       <button class="btn" id="sensDone">完成</button>
     </div>
   </div>
-</div><!-- UMD 全局版 three.js：不依赖 importmap，兼容 iOS 全版本（含 <16.4） -->
+</div>
+<div class="busy-mask" id="busyMask"><div class="tip">打乱中…</div></div><!-- UMD 全局版 three.js：不依赖 importmap，兼容 iOS 全版本（含 <16.4） -->
 <script>
 
 /**
@@ -3134,6 +3148,8 @@ const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 const dragState = { down: false, startNDC: null, startHit: null, moved: false, faceIdx: null, validDrag: false, lastDet: null };
 let isRotating = false; // 动画进行中
+let SCRAMBLING = false;  // 打乱进行中：驱动透明锁定层(busyMask)拦截输入，并阻止程序化存档写入半成品（waitRotate 同步执行不打 isRotating）
+const SCRAMBLE_PER_MOVE_MS = 100; // 单步打乱的安全耗时估算（含 waitRotate 的 30ms 间隔 + 渲染余量），用于动态推算遮挡层超时
 function dbg(...args) { if (!VIZ) return; console.log('[dbg]', ...args); }
 
 // ---------- 判定可视化（默认关闭，按 V 或 ?viz=1 开启） ----------
@@ -4071,6 +4087,28 @@ function checkSolvedMega() {
 
 document.getElementById('undo').addEventListener('click', undoLast);
 
+// 全屏透明锁定层：打乱等耗时操作时覆盖界面，拦截一切点击；带超时保险自动释放
+let busyTimer = null;
+function showBusy(estMs) {
+  const m = document.getElementById('busyMask');
+  if (m) m.classList.add('show');
+  if (busyTimer) clearTimeout(busyTimer);
+  // 安全超时：按预期打乱时长动态推算 + 合理余量（至少 +2s，且不低于预估的 1.5 倍）。
+  // 仅在打乱异常未正常收尾时才触发，避免界面永久卡死；正常完成后会由 hideBusy 清除本计时器。
+  const est = Math.max(0, Math.round(estMs || 0));
+  const margin = Math.max(2000, Math.round(est * 0.5));
+  busyTimer = setTimeout(() => {
+    SCRAMBLING = false;
+    const sb = document.getElementById('scramble'); if (sb) sb.disabled = false;
+    hideBusy();
+  }, est + margin);
+}
+function hideBusy() {
+  const m = document.getElementById('busyMask');
+  if (m) m.classList.remove('show');
+  if (busyTimer) { clearTimeout(busyTimer); busyTimer = null; }
+}
+
 document.getElementById('scramble').addEventListener('click', () => {
   if (isRotating) return;
   // 先回到当前模式的已复原状态，保证打乱始终以复原态为基准（连续两次打乱不会相互叠加）
@@ -4082,6 +4120,8 @@ document.getElementById('scramble').addEventListener('click', () => {
   updateRecordBar();
   opLog.length = 0; renderOpLog();
   resetRun();
+  SCRAMBLING = true;
+  document.getElementById('scramble').disabled = true; // 视觉反馈：打乱中禁用按钮
 
   // 打乱：直接从动作表随机取码再 decodeMove 得到 (轴, 层, 方向)。
   // 动作表枚举了当前 (mode, order) 下所有合法的「轴-层」组合，三种模式共用一套逻辑，
@@ -4092,9 +4132,11 @@ document.getElementById('scramble').addEventListener('click', () => {
   const total = (MODE === 'mega') ? 40 * MEGA_K          // 每层都要充分打乱，阶数越高步数越多
               : (MODE === 'pyra') ? 20 + PYRA_ORDER * 4
               : 18 + ORDER * 5;
+  // 按预期步数动态推算遮挡层的安全超时（含合理余量）；正常收尾时 hideBusy 会清除本计时器
+  showBusy(total * SCRAMBLE_PER_MOVE_MS);
   let count = 0, lastAxis = null;
   const doOne = () => {
-    if (count >= total) { checkSolved(); if (typeof window.__rubikSave === 'function') window.__rubikSave(); return; }
+    if (count >= total) { SCRAMBLING = false; document.getElementById('scramble').disabled = false; hideBusy(); checkSolved(); if (typeof window.__rubikSave === 'function') window.__rubikSave(); return; }
     let mv;
     // 避免连续同一转轴（同端）：五魔方等价于原「避开连续同面」，金字塔/立方体等价于「避开连续同轴」。
     // 判轴方向用 dot 而非 axisKey —— axisKey 经 Math.round，五魔方面法线会舍入撞车。
@@ -4103,7 +4145,13 @@ document.getElementById('scramble').addEventListener('click', () => {
     lastAxis = mv.axis;                                  // decodeMove 返回的是 clone，存引用安全
     recordScrambleMove(mv.axis, mv.layer, mv.sign);
     count++;
-    waitRotate(mv.axis, mv.layer, mv.sign, doOne);
+    try { waitRotate(mv.axis, mv.layer, mv.sign, doOne); }
+    catch (err) { // 任何异常都释放锁，避免打乱死锁
+      SCRAMBLING = false;
+      document.getElementById('scramble').disabled = false;
+      hideBusy();
+      console.error('scramble failed:', err);
+    }
   };
   doOne();
 });
@@ -4442,7 +4490,7 @@ window.addEventListener('resize', () => {
   function saveState() {
     try {
       if (!hasGlobals()) return;
-      if (isRotating) return; // 动画进行中不保存，避免半步状态
+      if (isRotating || SCRAMBLING) return; // 动画/打乱进行中不保存，避免半步状态
       var bg = (function () { var b = document.getElementById('bgColor'); return (b && b.value) ? b.value : '#1a1a2e'; })();
       // 读现有容器，兼容旧 v1 单槽格式（迁移为 v2 多槽，旧状态并入对应模式）
       var c = safeGet();
