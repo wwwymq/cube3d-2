@@ -4441,7 +4441,12 @@ window.addEventListener('resize', () => {
     try { rawSet(JSON.stringify(c)); } catch (e) {}
   }
   function hasGlobals() {
-    return typeof cubies !== 'undefined' && cubies && cubies.length &&
+    // 真实贴纸数据在 meshStickers（mesh 模式）或 cubies（cubie 模式），二者任一就绪即可保存/恢复；
+    // 之前只看 cubies.length，而本应用默认 MESH_MODE、cubies 为空，导致 hasGlobals 恒为 false、
+    // 所有存档保存被静默拦截（持久化整体失效）。
+    var built = (typeof meshStickers !== 'undefined' && meshStickers && meshStickers.length) ||
+                (typeof cubies !== 'undefined' && cubies && cubies.length);
+    return built &&
            typeof ORDER !== 'undefined' && typeof camera !== 'undefined' &&
            typeof controls !== 'undefined' && typeof scene !== 'undefined';
   }
