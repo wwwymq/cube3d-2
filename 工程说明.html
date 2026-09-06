@@ -89,7 +89,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 · 工程说明</h1>
-  <span class="ver">app-version 1.2.34</span>
+  <span class="ver">app-version 2.0.1</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、三种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -429,6 +429,8 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">16. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>2.0.1</code></td><td><strong>修复「持久化整体失效（默认 MESH_MODE 下存档丢失）」</strong>：<code>hasGlobals()</code> 此前仅判断 <code>cubies.length</code>，而本应用默认 <code>MESH_MODE</code>、该模式下 <code>cubies</code> 恒为空，导致 <code>hasGlobals</code> 恒为 <code>false</code>、所有保存被静默拦截（刷新/切模式/改背景后进度全部丢失）。改为同时判断 <code>meshStickers</code>（mesh 模式）与 <code>cubies</code>（cubie 模式）任一就绪即可保存/恢复；App Inventor 的 WebViewString 桥接不受影响（详见 README）。</td></tr>
+    <tr><td><code>2.0.0</code></td><td><strong>新增「拖拽灵敏度」统一调节</strong>：底栏新增「灵敏度」按钮，一个滑块统一调节 立方体/五魔方/金字塔 三种模式的转层触发阈值（对应屏幕拖拽距离）；灵敏度存入独立 <code>localStorage</code> 键 <code>cube_drag_sens</code>，重载后自动恢复（详见 README）。</td></tr>
     <tr><td><code>1.2.34</code></td><td><strong>统一层（Unified Body）轻量渲染推广至五魔方 / 金字塔</strong>：<code>?unified=1</code> 的「单本体壳 + 合并贴纸」路径由仅立方体可用，扩展为 cube / mega / pyra 三模式通用，复用立方体统一层的材质单例与几何按阶数缓存等低端机优化；实测 mega / pyra 切换后 <code>drawCalls=2</code>、<code>geometries=2</code>、<code>cubeGroup</code> 下无分散 cubie（普通层为几十~上百个 Mesh），渲染开销与几何体数量降至最低。转动 / 判定 / 复原逻辑不变（详见 15.4）。</td></tr>
     <tr><td><code>1.2.33</code></td><td><strong>修复切换 / 换色 / 换模式「卡顿约 1 秒」</strong>：根因为脏标记机制下 <code>buildPuzzle()</code> 两条路径（缓存换挂 / 全新重建）均漏调 <code>requestRender()</code>，画面只能等 <code>RENDER_HEARTBEAT_MS=1000</code> 心跳兜底。于 <code>buildPuzzle()</code> 两路径末尾各补一次 <code>requestRender()</code>，覆盖阶数 / 配色 / 模式三种切换（详见 15.2）。</td></tr>
     <tr><td><code>1.2.32</code></td><td><strong>切换 / 换配色低端机专项优化</strong>：① 立方体统一渲染层贴纸 / 本体材质改为单例复用，不再每次进 cube 重编译 shader；② 五魔方几何（与配色无关）按阶数缓存，换 6/12 色只重跑「第二遍」建 Mesh（详见 15.3）。</td></tr>

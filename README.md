@@ -31,6 +31,8 @@ python3 -m http.server 8123
 
 ## 版本
 
+- v2.0.1
+  - **修复「持久化整体失效（默认 MESH_MODE 下存档丢失）」**：`hasGlobals()` 此前仅判断 `cubies.length` 是否为真来决定能否保存/恢复，而本应用默认 `MESH_MODE`、该模式下 `cubies` 恒为空数组，导致 `hasGlobals` 始终返回 `false`、`saveState`/`saveSoon` 的全部保存被静默拦截（刷新 / 切模式 / 改背景后进度全部丢失、回到复原态）。改为同时判断 `meshStickers`（mesh 模式）与 `cubies`（cubie 模式）任一就绪即可保存/恢复。App Inventor 的 WebViewString 桥接不受影响（仅后端分支，本次未改动）。
 - v2.0.0（大版本）
   - **新增「拖拽灵敏度」统一调节**：底栏新增「灵敏度」按钮，点击弹出对话框，用一个滑块**统一调节 立方体 / 五魔方 / 金字塔 三种模式**的转层触发阈值（对应屏幕拖拽距离）。
     - 实现：新增全局灵敏度系数 `DRAG_SENS`（默认 1.0，范围 0.3–3.0）。三种模式的实际判定阈值统一改为 `base / DRAG_SENS`：立方体 `ORDER * DRAG_THRESHOLD / DRAG_SENS`、五魔方 `MEGA_DRAG_THRESHOLD / DRAG_SENS`、金字塔 `PYRA_DRAG_THRESHOLD / DRAG_SENS`。`DRAG_SENS` 越大越灵敏（所需屏幕拖拽越短），越小越稳重（需拖更远）。
