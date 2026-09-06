@@ -1968,9 +1968,17 @@ function meshWriteSticker(M, s) {
     const n = meshWorldNormal(s);
     const fi = cubeFaceIndex(n);
     if (fi < 0) return;
+    // 用与建块完全一致的 (u,w) 面内基做逆映射：建块时 center = n*(ORDER-1)/2 + u*worldOf(c) + w*worldOf(r)，
+    // 故去掉法线分量后投影到 u/w 即得 2*worldOf(c)/2*worldOf(r)，反推 (r,c) 与构建的 cell=r*ORDER+c 同序。
+    const { u, w } = faceBasis(n);
+    const H = ORDER - 1;                       // 2*position 沿法线分量 = ORDER-1
     const co = s.position.clone().multiplyScalar(2);
-    const cell = cubeCellOf(fi, co.x, co.y, co.z);
-    M[fi][cell] = s.userData.color;
+    const ax = co.x - n.x * H, ay = co.y - n.y * H, az = co.z - n.z * H;
+    const a = ax * u.x + ay * u.y + az * u.z;  // = 2*worldOf(c)
+    const b = ax * w.x + ay * w.y + az * w.z;  // = 2*worldOf(r)
+    const idOf = (v) => Math.round(v / 2 + (ORDER - 1) / 2);
+    const c = idOf(a), r = idOf(b);
+    M[fi][r * ORDER + c] = s.userData.color;
     return;
   }
   // 五魔/金字塔：与 *WriteSticker 同构——先用世界法线判定面，再用 (localCenter·quaternion) 方向
