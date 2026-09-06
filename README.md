@@ -31,6 +31,12 @@ python3 -m http.server 8123
 
 ## 版本
 
+- v2.0.2
+  - **移除体素 cubie 模式残留，mesh 成为唯一渲染与判定路径**：三种谜题统一基于「贴纸 mesh」几何，清理仍依赖旧体素结构的死代码与不可达分支。转动 / 选层 / 复原 / 颜色矩阵仍为同一套，行为不变。
+    - 删除经典立方体判定 `cubeDetermine`（全文件无任何调用点，且读取体素 `cubie.position` 取层）及其唯一使用者 `projectDirToScreen`。
+    - `pointerdown` 删除读取 `hit.cubie.quaternion` 的体素 else 分支（射线只在贴纸 mesh 上拾取、命中恒为贴纸，该分支不可达），仅保留 mesh 贴纸路径。
+    - `endPointer` 由 `MESH_MODE ? mesh : 经典分支` 收敛为单条 `startLayerRotationMesh(...)`（三种模式的判定现均返回 `{axis, layerCoord, sign}`）。
+    - 同步修正指向体素语义的误导注释（颜色矩阵增量更新的 `moved`、操作日志中 `chosen` 的说明）。
 - v2.0.1
   - **修复「持久化整体失效（默认 MESH_MODE 下存档丢失）」**：`hasGlobals()` 此前仅判断 `cubies.length` 是否为真来决定能否保存/恢复，而本应用默认 `MESH_MODE`、该模式下 `cubies` 恒为空数组，导致 `hasGlobals` 始终返回 `false`、`saveState`/`saveSoon` 的全部保存被静默拦截（刷新 / 切模式 / 改背景后进度全部丢失、回到复原态）。改为同时判断 `meshStickers`（mesh 模式）与 `cubies`（cubie 模式）任一就绪即可保存/恢复。App Inventor 的 WebViewString 桥接不受影响（仅后端分支，本次未改动）。
 - v2.0.0（大版本）

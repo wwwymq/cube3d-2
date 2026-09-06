@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.0.1" name="app-version">
+<meta content="2.0.2" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -2212,7 +2212,7 @@ function markMatrixDirty() { _matrixDirty = true; }
 // 以存档矩阵作为内存矩阵（恢复成功时），省去一次重扫；贴图结果与之一致
 function setCurrentMatrix(M) { _matrix = M; _matrixDirty = false; }
 // 增量更新：仅把 moved（旋转层）的贴纸写回矩阵。
-// moved 元素可为 {c,...}（finishRotation 的 anim.moved）或裸 cubie（waitRotate 的 selectMoved 结果）。
+// moved 元素可为 {c,...}（finishRotation 的 anim.moved）或裸贴纸 mesh（waitRotate 的 selectMovedMesh 结果）。
 
 
 // 复位到复原态：复位几何 + 重涂初始颜色（颜色矩阵模型下贴纸颜色会被改写，必须能回到初始色）
@@ -3323,31 +3323,6 @@ function updateVizPanel(det, drag3D) {
   s += vizMoveMap(det.axis, det.layerCoord, det.sign);
   vizPanel.innerHTML = s;
 }
-// 立方体模式判定（与正式转动同逻辑）：返回候选轴打分、选中轴、sign、层号
-function cubeDetermine(faceNormal, drag3D, dx, dy, p) {
-  const axes = [new THREE.Vector3(1,0,0), new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,1)];
-  const candidates = axes.filter(a => Math.abs(a.dot(faceNormal)) < 0.5);
-  const scored = [];
-  for (const cand of candidates) {
-    const tangent = new THREE.Vector3().crossVectors(faceNormal, cand).normalize();
-    const s = drag3D.dot(tangent);
-    scored.push({ cand, tangent, s });
-  }
-  scored.sort((a, b) => Math.abs(b.s) - Math.abs(a.s));
-  const best = scored[0], second = scored[1];
-  let chosen = best;
-  if (second && Math.abs(Math.abs(best.s) - Math.abs(second.s)) < 0.04) {
-    const dominantX = Math.abs(dx) >= Math.abs(dy);
-    const projBest = projectDirToScreen(p, new THREE.Vector3().crossVectors(faceNormal, best.cand).normalize());
-    const projSec  = projectDirToScreen(p, new THREE.Vector3().crossVectors(faceNormal, second.cand).normalize());
-    const bComp = dominantX ? Math.abs(projBest.x) : Math.abs(projBest.y);
-    const sComp = dominantX ? Math.abs(projSec.x)  : Math.abs(projSec.y);
-    chosen = bComp >= sComp ? best : second;
-  }
-  const sign = chosen.s >= 0 ? -1 : 1;
-  const layerCoord = Math.round(2 * dragState.startHit.cubie.position.dot(chosen.cand));
-  return { candidates: scored, chosen, sign, layerCoord, valid: true };
-}
 function renderVizCube(det, drag3D, p, faceNormal) {
   clearViz();
   // 贴纸相对真实面可能有浮起/旋转，箭头起点落到所选面平面内（始终在选择面上）
@@ -3478,14 +3453,6 @@ function getIntersect() {
   return { point: hit.point.clone(), cubie: obj, object: hit.object };
 }
 
-// 把一个世界方向向量投影到屏幕空间（仅方向）
-function projectDirToScreen(p0, dirWorld) {
-  const a = p0.clone().project(camera);
-  const p1 = p0.clone().add(dirWorld.clone().multiplyScalar(0.5));
-  const b = p1.clone().project(camera);
-  return new THREE.Vector2(b.x - a.x, b.y - a.y); // 与 dragVec 同为 NDC（y 向上为正），保持一致
-}
-
 // 触屏多指追踪：单指用于转魔方/转视角，双指交给 OrbitControls
 const activeTouches = new Set();
 
@@ -3539,44 +3506,17 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
     // 命中面法线本就是轴对齐单位向量(±1,0,0 之类)，舍入消除浮点噪声(2.22e-16)，避免透传到判定与日志
     dragState.faceNormal = new THREE.Vector3(Math.round(snM.x), Math.round(snM.y), Math.round(snM.z));
     dragState.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(snM, hit.point);
-    // 保留命中交点 hit（含 .point：pointermove 需用其算世界拖拽向量），再附合成 cubie 供判定复用
+    // 保留命中交点 hit（含 .point：pointermove 需用其算世界拖拽向量）
     dragState.startHit = hit;
     if (MODE === 'mega') {
       dragState.faceIdx = nearestMegaFace(snM);
+      // 附一份「贴纸身份」轻量对象（仅 initialCenter+quaternion）供 megaSlabOf/pyraSlabOf 选层，非体素几何
       dragState.startHit.cubie = { userData: { initialCenter: hit.object.userData.initialCenter.clone() }, quaternion: hit.object.quaternion.clone() };
     } else if (MODE === 'pyra') {
       dragState.faceIdx = nearestPyraFace(snM);
       dragState.startHit.cubie = { userData: { initialCenter: hit.object.userData.initialCenter.clone() }, quaternion: hit.object.quaternion.clone() };
     }
     requestRender();
-  } else {
-  // 记录被点中面的法线与所在平面（用于后续 3D 拖拽求交）
-  const sp = hit.point;
-  let sn;
-  if (MODE === 'mega') {
-    // 五魔方：12 个面方向在空间中固定，用被点中贴纸的当前外法线判定所属面
-    const st = hit.object;
-    const n = (st && st.userData.localNormal)
-      ? st.userData.localNormal.clone().applyQuaternion(hit.cubie.quaternion)
-      : sp.clone().normalize(); // 点到本体时用命中点方向兜底
-    dragState.faceIdx = nearestMegaFace(n);
-    sn = MEGA_NORMALS[dragState.faceIdx].clone();
-  } else if (MODE === 'pyra') {
-    const st = hit.object;
-    const n = (st && st.userData.localNormal)
-      ? st.userData.localNormal.clone().applyQuaternion(hit.cubie.quaternion)
-      : sp.clone().normalize();
-    dragState.faceIdx = nearestPyraFace(n);
-    sn = PYRA_NORMALS[dragState.faceIdx].clone();
-  } else {
-    const sax = Math.abs(sp.x), say = Math.abs(sp.y), saz = Math.abs(sp.z);
-    if (sax >= say && sax >= saz) sn = new THREE.Vector3(Math.sign(sp.x), 0, 0);
-    else if (say >= saz)         sn = new THREE.Vector3(0, Math.sign(sp.y), 0);
-    else                         sn = new THREE.Vector3(0, 0, Math.sign(sp.z));
-  }
-  dragState.faceNormal = sn;
-  dragState.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(sn, sp);
-  requestRender();
   }
 }, true);
 
@@ -3651,10 +3591,8 @@ function endPointer(e) {
   if (activeTouches.size === 0) { controls.enabled = true; viewDrag.active = false; } // 恢复视角控制
   // 拖动中已实时显示判定；松开时再真正触发转动
   if (wasDown && dragState.validDrag && det && det.valid) {
-    if (MESH_MODE && det && det.valid) startLayerRotationMesh(det.axis, det.layerCoord, det.sign);
-    else if (MODE === 'mega') startLayerRotation(det.axis, det.layerCoord, det.sign);
-    else if (MODE === 'pyra') startLayerRotation(det.axis, det.layerCoord, det.sign);
-    else startLayerRotation(det.chosen.cand, det.layerCoord, det.sign);
+    // mesh 为唯一判定路径：三种模式的 det 均返回 {axis, layerCoord, sign}
+    startLayerRotationMesh(det.axis, det.layerCoord, det.sign);
     // 记录本次操作的拖动 + 判定信息，便于交流
     if (dragState.lastDrag3D) logOperation(det, dragState.lastDrag3D);
   }
@@ -3879,7 +3817,7 @@ function logOperation(det, drag3D) {
   } else {
     // 世界法线含浮点噪声(如 2.22e-16)，存档仅用于日志显示；四舍五入到整数避免轴[1,0,2e-16] 这类脏值
     e.faceNormal = dragState.faceNormal ? dragState.faceNormal.toArray().map(v => Math.round(v)) : null;
-    // 立方体两种判定：经典 cubeDetermine 返回 {chosen, candidates}；mesh 的 cubeDetermineMesh 返回 {axis, cand}
+    // 立方体 mesh 判定 cubeDetermineMesh 返回 {axis, cand,...}
     const chosenAxis = det.chosen ? det.chosen.cand : det.axis;
     e.notation = chosenAxis ? notationOf(chosenAxis, det.layerCoord, det.sign) : '?';
     e.code = chosenAxis ? moveCode(chosenAxis, det.layerCoord, det.sign) : -1;
