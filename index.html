@@ -4490,7 +4490,7 @@ window.addEventListener('resize', () => {
   function saveState() {
     try {
       if (!hasGlobals()) return;
-      if (isRotating || SCRAMBLING) return; // 动画/打乱进行中不保存，避免半步状态
+      if (isRotating) return; // 动画进行中不保存，避免半步状态（打乱不再拦保存：SCRAMBLING 卡住会致存档整体失效）
       var bg = (function () { var b = document.getElementById('bgColor'); return (b && b.value) ? b.value : '#1a1a2e'; })();
       // 读现有容器，兼容旧 v1 单槽格式（迁移为 v2 多槽，旧状态并入对应模式）
       var c = safeGet();
