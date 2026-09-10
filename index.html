@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.4.0" name="app-version">
+<meta content="2.4.1" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1648,6 +1648,7 @@ let MEGA_FACE_AXIS = []; // 面索引 → {ai, sign}：该面属于哪根轴的�
 let MEGA_T = [];         // 层切位置 t[0..K]，t[0] = 外壳面
 let MEGA_K = 1;          // 每端外层数 = floor(N/2)
 let MEGA_RIN = 0, MEGA_DELTA = 0;
+let MEGA_MID_LAYERS = false; // 二十面体转面分支：k=0 是可转的「中央层」（中带 N 等分），不再是不可动的中间
 let MEGA_RIN_FACE = 0;      // 面心到中心距离（外壳面所在平面半径）；转角型下 MEGA_RIN 是顶点半径 R
 let MEGA_VV = [];           // 当前多面体顶点（未缩放）；转角型判定用
 let MEGA_FACES = [];        // 当前多面体面（含 vertIdx）；转角型判定用
@@ -2939,34 +2940,30 @@ function buildMegaminx() {
 function applyTurnBranchLayers() {
   if (MODE !== 'icosa') return;
   const _mg = megaGeoCache['icosa:' + MEGA_ORDER];
-  if (isVertexTurn()) {                    // 转角：恢复顶点轴层（切块原生）
+  // 两分支的转轴都是顶点轴（层都平行于五棱锥底面五边形），只是层的划分不同：
+  //  - 转角：转五棱锥尖——切平面从顶点向内把锥帽 N 等分（切块的原生层，t = R − delta_v·m/N，K = N−1）；
+  //  - 转面：转中带——两个五边形平面（高度 h = 顶点在相邻顶点上的投影）之间的区域 N 等分
+    //   （t = h − 2h·m/N，K = floor(N/2)，三阶 = 中间三层），k=0 为可转的中央层。
+  if (isVertexTurn()) {                    // 转角：恢复切块原生层
     if (_mg) {
       MEGA_AXES = _mg.MEGA_AXES; MEGA_T = _mg.MEGA_T; MEGA_K = _mg.MEGA_K;
       MEGA_RIN = _mg.MEGA_RIN; MEGA_DELTA = _mg.MEGA_DELTA; MEGA_FACE_AXIS = _mg.MEGA_FACE_AXIS;
     }
     MEGA_TURN = FT_CFG.icosa.turnVertex;
-  } else {                                 // 转面：面心轴 + 全深度 N 等分
-    const axes = [];
-    const paired = new Set();
-    for (let i = 0; i < MEGA_FACES.length; i++) {
-      if (paired.has(i)) continue;
-      for (let j = i + 1; j < MEGA_FACES.length; j++) {
-        if (paired.has(j)) continue;
-        if (MEGA_FACES[i].n.dot(MEGA_FACES[j].n) < -0.999) {
-          axes.push({ u: MEGA_FACES[i].n.clone(), a: i, b: j });
-          paired.add(i); paired.add(j);
-          break;
-        }
-      }
-    }
-    const rIn = MEGA_RIN_FACE, N = MEGA_ORDER;
-    const K = Math.max(1, N - 1);
+    MEGA_MID_LAYERS = false;
+  } else {                                 // 转面：顶点轴 + 中带 N 等分
+    if (_mg) MEGA_AXES = _mg.MEGA_AXES;
+    const ax0 = MEGA_AXES[0];
+    const fa0 = MEGA_FACES.find(f => f.vertIdx.indexOf(ax0.a) >= 0);
+    const nb = fa0.vertIdx.find(v => v !== ax0.a);       // 顶点的一个相邻顶点（五边形底面上）
+    const h = ax0.u.dot(MEGA_VV[nb]) * MEGA_SCALE;       // 五边形底面高度
+    const N = MEGA_ORDER, K = Math.max(1, Math.floor(N / 2));
     const t = [];
-    for (let m = 0; m <= K; m++) t.push(rIn - (rIn * m) / N);
-    MEGA_AXES = axes; MEGA_T = t; MEGA_K = K; MEGA_RIN = rIn; MEGA_DELTA = rIn;
+    for (let m = 0; m <= K; m++) t.push(h - (2 * h * m) / N);
+    MEGA_T = t; MEGA_K = K; MEGA_RIN = h; MEGA_DELTA = 2 * h;
     MEGA_FACE_AXIS = new Array(MEGA_FACES.length).fill(null);
-    axes.forEach((ax, ai) => { MEGA_FACE_AXIS[ax.a] = { ai, sign: 1 }; MEGA_FACE_AXIS[ax.b] = { ai, sign: -1 }; });
-    MEGA_TURN = FT_CFG.icosa.turn;
+    MEGA_TURN = FT_CFG.icosa.turnVertex;
+    MEGA_MID_LAYERS = true;
   }
   // 贴纸的 initialSlabs 依赖活动轴系，需重算；动作表按分支区分，作废重建
   for (const s of meshStickers) s.userData.initialSlabs = megaSlabOf(s.userData.initialCenter).slice();
@@ -3594,8 +3591,9 @@ function vertexTurnDetermine(nF, drag3D, p) {
   let bestVi = -1, bestAlign = -1;
   const consider = (vi, edge, align, checkLayer) => {
     const ai = axisIdxOf(vi);
-    // 只允许「抓取块在该顶点轴上有层(slab>=1)」的候选，否则转不到手里这块
-    if (checkLayer && startCubie && ai >= 0 && grabSlabs[ai] === 0) return;
+    // 只允许「抓取块在该顶点轴上有层」的候选，否则转不到手里这块。
+    // 转面分支（MEGA_MID_LAYERS）下 k=0 是可转的中央层，不再过滤。
+    if (checkLayer && startCubie && ai >= 0 && grabSlabs[ai] === 0 && !MEGA_MID_LAYERS) return;
     cand.push({ i: vi, t: edge, s: align });
     if (align > bestAlign) { bestAlign = align; bestVi = vi; }
   };
@@ -3631,7 +3629,7 @@ function vertexTurnDetermine(nF, drag3D, p) {
   let layerCoord = 1;
   // 层深 = 抓取块在该顶点轴上的 slab 取绝对值。slab 带符号（正端/负端顶点），
   // 金字塔的 slab 恒为正所以 `k>=1` 够用；这里若只认正端，负端那一半的拖拽会选错层 → 转不动。
-  if (startCubie && ai >= 0) { const k = slabsNow(startCubie)[ai]; if (k !== 0) layerCoord = Math.abs(k); }
+  if (startCubie && ai >= 0) { const k = slabsNow(startCubie)[ai]; if (k !== 0 || MEGA_MID_LAYERS) layerCoord = Math.abs(k); }
   const center = MEGA_FACE_CENTER[fi];
   const valid = bestAlign > 0 && drag3D.length() > 1e-6;
   return { nF, cand, bestG: bestVi, bestScore: bestAlign, axis, center, vPlus, sign, startLayers: [], valid, layerCoord };
@@ -3768,7 +3766,9 @@ function vizMoveMap(axis, layerCoord, sign) {
 function liveViz(drag3D, p, dx, dy, faceNormal) {
   let det = null;
   if (isFaceTurn() && dragState.faceIdx != null) {
-    det = isVertexTurn() ? vertexTurnDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p)
+    // 二十面体两分支的转轴都是顶点轴（转角=锥帽层 / 转面=中带层），共用 vertexTurnDetermine；
+    // 八面体转面用 octaDetermine，五魔方转面用 megaDetermine。
+    det = (isVertexTurn() || MODE === 'icosa') ? vertexTurnDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p)
         : (MODE === 'octa') ? octaDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p)
         : megaDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p);
     if (VIZ) { renderViz(det, drag3D, p); updateVizPanel(det, drag3D); }
