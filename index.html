@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.4.6" name="app-version">
+<meta content="2.4.7" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -2992,6 +2992,10 @@ function buildMegaminx() {
 //    即「贯穿整个多面体的平行层」（三阶 = 3 张贯穿切面）。顶点/面轴旋转都是整体
 //    对称变换，这套块绕任一轴系转层时块仍映射到块，两分支天然共用同一几何。
 function applyTurnBranchLayers() {
+  // 八面体转角：顶点切平面的中央带（k=0）是真实的可转中层（赤道带），与两侧锥帽层一样可转。
+  // 不设为可转会导致候选轴过滤跳过竖直轴 → 拖拽时好时坏（v2.4.7 修复）。
+  // 二十面体转角不适用：其 k=0 是固定的内部中央块（帽间不转是已确认的正确行为）。
+  if (MODE === 'octa') { MEGA_MID_LAYERS = isVertexTurn(); return; }
   if (MODE !== 'icosa') return;
   const _mg = megaGeoCache['icosa:' + MEGA_ORDER];
   // 两分支的转轴都是顶点轴（层都平行于五棱锥底面五边形），只是层的划分不同：
