@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.4.1" name="app-version">
+<meta content="2.4.2" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1658,6 +1658,10 @@ function megaSlabOf(x) {
   const k = [];
   for (let a = 0; a < MEGA_AXES.length; a++) {
     const d = MEGA_AXES[a].u.dot(x);
+    // 超出最外层边界（T[0]）的区域不属于任何层 → 记 null（如二十面体转面分支的五棱锥帽不可转；
+    // 其余分支 T[0] 为实体极值平面，实体内不存在 d > T[0]，行为不变）。
+    // 用 null 而非 0：0 是可转的中央层（转面分支），不能与「无层」混同。
+    if (d > MEGA_T[0] + 1e-9 || d < -MEGA_T[0] - 1e-9) { k.push(null); continue; }
     if (d >= MEGA_T[MEGA_K]) {
       let m = Math.ceil((MEGA_RIN - d) * MEGA_ORDER / MEGA_DELTA);
       k.push(m < 1 ? 1 : (m > MEGA_K ? MEGA_K : m));
@@ -3592,8 +3596,11 @@ function vertexTurnDetermine(nF, drag3D, p) {
   const consider = (vi, edge, align, checkLayer) => {
     const ai = axisIdxOf(vi);
     // 只允许「抓取块在该顶点轴上有层」的候选，否则转不到手里这块。
-    // 转面分支（MEGA_MID_LAYERS）下 k=0 是可转的中央层，不再过滤。
-    if (checkLayer && startCubie && ai >= 0 && grabSlabs[ai] === 0 && !MEGA_MID_LAYERS) return;
+    // null = 抓取块在该轴无层（帽区）→ 跳过；转面分支（MEGA_MID_LAYERS）下 k=0 是可转的中央层，不过滤。
+    if (checkLayer && startCubie && ai >= 0) {
+      const gk = grabSlabs[ai];
+      if (gk === null || (gk === 0 && !MEGA_MID_LAYERS)) return;
+    }
     cand.push({ i: vi, t: edge, s: align });
     if (align > bestAlign) { bestAlign = align; bestVi = vi; }
   };
@@ -3629,10 +3636,46 @@ function vertexTurnDetermine(nF, drag3D, p) {
   let layerCoord = 1;
   // 层深 = 抓取块在该顶点轴上的 slab 取绝对值。slab 带符号（正端/负端顶点），
   // 金字塔的 slab 恒为正所以 `k>=1` 够用；这里若只认正端，负端那一半的拖拽会选错层 → 转不动。
-  if (startCubie && ai >= 0) { const k = slabsNow(startCubie)[ai]; if (k !== 0 || MEGA_MID_LAYERS) layerCoord = Math.abs(k); }
+  if (startCubie && ai >= 0) {
+    const k = slabsNow(startCubie)[ai];
+    if (k === null) layerCoord = 1;                               // 帽区兜底（理论上已被候选过滤避开）
+    else if (k !== 0 || MEGA_MID_LAYERS) layerCoord = Math.abs(k);
+  }
   const center = MEGA_FACE_CENTER[fi];
   const valid = bestAlign > 0 && drag3D.length() > 1e-6;
   return { nF, cand, bestG: bestVi, bestScore: bestAlign, axis, center, vPlus, sign, startLayers: [], valid, layerCoord };
+}
+// 二十面体转面（中带层）判定：五棱锥帽整体固定（抓取块在其 3 个面顶点的轴上都处于帽区 = 无层），
+// 抓取块只可能属于其余顶点轴的中带层。候选轴 = 抓取块在该轴有层（slab !== null）的顶点轴；
+// 选轴 = 让抓取块跟随手指（切向速度 axis×p 与拖拽最对齐，参照 octaDetermine）；
+// 层号 = 抓取块在该轴的 |slab|（k=0 = 中央层）；k<0 时把轴反向指向 b 端（与 selectMovedMesh 的端符号约定一致）。
+function icosaMidDetermine(nF, drag3D, p) {
+  const startCubie = dragState.startHit && dragState.startHit.cubie;
+  const fi = dragState.faceIdx;
+  const sl = startCubie ? slabsNow(startCubie) : null;
+  const cand = [];
+  let bestAi = -1, bestAbs = -1, bestSigned = 0;
+  for (let ai = 0; ai < MEGA_AXES.length; ai++) {
+    if (sl && sl[ai] === null) continue;           // 帽轴：抓取块不属于该轴任何层
+    const a = MEGA_AXES[ai].u;
+    const t = new THREE.Vector3().crossVectors(a, p);
+    t.addScaledVector(nF, -t.dot(nF));             // 投影到抓取面内
+    if (t.lengthSq() < 1e-12) continue;
+    const s = drag3D.dot(t);
+    cand.push({ i: ai, t: t.clone().normalize(), s });
+    if (Math.abs(s) > bestAbs) { bestAbs = Math.abs(s); bestAi = ai; bestSigned = s; }
+  }
+  if (bestAi < 0) { bestAi = 0; cand.push({ i: 0, t: new THREE.Vector3(), s: 0 }); }
+  const k = (startCubie && sl) ? sl[bestAi] : 1;
+  const axis = MEGA_AXES[bestAi].u.clone();
+  if (k !== null && k < 0) axis.negate();          // 轴指向抓取块所在端
+  const sign = bestSigned >= 0 ? 1 : -1;
+  const layerCoord = (k === null) ? 1 : Math.abs(k);
+  const center = MEGA_FACE_CENTER[fi];
+  const vPlus = new THREE.Vector3().crossVectors(axis, p);
+  vPlus.addScaledVector(nF, -vPlus.dot(nF));
+  const valid = bestAbs > 0 && drag3D.length() > 1e-6;
+  return { nF, cand, bestG: bestAi, bestScore: bestAbs, axis, center, vPlus, sign, startLayers: [], valid, layerCoord };
 }
 // 用圆柱+圆锥网格绘制粗箭头（ArrowHelper 的线是 1px 无法加粗）
 function arrow(dir, origin, len, color, thickness) {
@@ -3766,9 +3809,10 @@ function vizMoveMap(axis, layerCoord, sign) {
 function liveViz(drag3D, p, dx, dy, faceNormal) {
   let det = null;
   if (isFaceTurn() && dragState.faceIdx != null) {
-    // 二十面体两分支的转轴都是顶点轴（转角=锥帽层 / 转面=中带层），共用 vertexTurnDetermine；
-    // 八面体转面用 octaDetermine，五魔方转面用 megaDetermine。
-    det = (isVertexTurn() || MODE === 'icosa') ? vertexTurnDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p)
+    // 二十面体：转角（锥帽层）用 vertexTurnDetermine（拖向面顶点）；转面（中带层）用 icosaMidDetermine
+    // （帽固定，候选轴 = 抓取块有层的顶点轴，跟随手指）。八面体转面用 octaDetermine，五魔方转面用 megaDetermine。
+    det = isVertexTurn() ? vertexTurnDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p)
+        : (MODE === 'icosa') ? icosaMidDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p)
         : (MODE === 'octa') ? octaDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p)
         : megaDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p);
     if (VIZ) { renderViz(det, drag3D, p); updateVizPanel(det, drag3D); }
@@ -4119,7 +4163,7 @@ function moveTable() {
       const layer = (MODE === 'cube')
         ? (MESH_MODE ? Math.round(2 * c.userData.initialCenter.getComponent(ai)) : Math.round(c.userData.initialCoords.getComponent(ai)))
         : c.userData.initialSlabs[ai];
-      set.add(layer);
+      if (layer !== null) set.add(layer);   // null = 不属于任何层（如二十面体转面的五棱锥帽），不生成动作
     }
     perAxis.push([...set].sort((a, b) => a - b));
   }
