@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.4.3" name="app-version">
+<meta content="2.4.4" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1627,11 +1627,13 @@ const FT_CFG = {
   // / 转角型 72°（6 顶点轴，每个顶点 5 个三角面 → 5 重对称，与五魔方对偶）。
   icosa: { sides: 3, turn: Math.PI * 2 / 3, turnVertex: Math.PI * 2 / 5, minOrder: 2, maxOrder: 10, deltaRatio: 0.764 },
 };
-// 八面体 / 二十面体配色：面数多、无公认标准配色，取一组明视色按黄金角轮转，尽量让相邻面不同色。
+// 八面体 / 二十面体配色：20 色高区分度调色板。原则：不用浅淡色（淡蓝/淡青/丁香等在 Lambert
+// 光照下与白/近似色难以区分），同族只用一个色或「深/浅差极大的对」；前 8 色色相相互远离
+// 供八面体使用。上色见 computePolyFaceColors 的贪心 + 交换爬山（最大化最小相邻色距）。
 const POLY_PALETTE = [
-  0xf5f5f5, 0xe53935, 0x1e88e5, 0xffd600, 0x43a047, 0xff6f00, 0x8e24aa, 0x00bcd4,
-  0x8bc34a, 0xff4081, 0x283593, 0x263238, 0xd81b60, 0x7cb342, 0x5e35b1, 0x039be5,
-  0xfdd835, 0x6d4c41, 0x546e7a, 0xef6c00,
+  0xffffff, 0xe53935, 0x1e88e5, 0xffd600, 0xff6f00, 0x8e24aa, 0x00897b, 0x00c853,
+  0xd81b60, 0x3f51b5, 0x1a237e, 0x00bcd4, 0x1b5e20, 0x7cb342, 0x9e9d24, 0x795548,
+  0x8d6e63, 0xb0bec5, 0x37474f, 0xcddc39,
 ];
 // 「中间的」块（面内部固定块、中央芯）统一涂灰：只作填充外观，不参与转动判定
 const MEGA_GREY = 0x6f7480;
@@ -2586,14 +2588,56 @@ function computeMegaFaceColors() {
   COLOR_NAME_BY_FACE = MEGA_FACE_COLOR.map(h => HEX_NAME[h] || '?');
 }
 // 八面体 / 二十面体配色：无公认标准方案，按面索引从调色板顺序取色，相邻面尽量不同色
+function _rgbDist(a, b) {
+  const dr = ((a >> 16) & 255) - ((b >> 16) & 255);
+  const dg = ((a >> 8) & 255) - ((b >> 8) & 255);
+  const db = (a & 255) - (b & 255);
+  return dr * dr * 2 + dg * dg * 4 + db * db * 3;
+}
 function computePolyFaceColors(N) {
   MEGA_FACE_COLOR = new Array(N);
   COLOR_NAME_BY_FACE = new Array(N);
+  // 预计算相邻面对（法线点积 > 0.2）
+  const adjPairs = [];
+  for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++)
+    if (MEGA_NORMALS[i].dot(MEGA_NORMALS[j]) > 0.2) adjPairs.push([i, j]);
+  const adjMin = (cs) => {
+    let m = Infinity;
+    for (const [i, j] of adjPairs) m = Math.min(m, _rgbDist(cs[i], cs[j]));
+    return m;
+  };
+  // 第一遍：贪心——每面在「未用过的色」里取与已上色相邻面色距最大者
+  const used = [];
   for (let i = 0; i < N; i++) {
-    const col = POLY_PALETTE[i % POLY_PALETTE.length];
-    MEGA_FACE_COLOR[i] = col;
-    COLOR_NAME_BY_FACE[i] = HEX_NAME[col] || ('#' + col.toString(16).padStart(6, '0'));
+    let cand = POLY_PALETTE.filter(c => !used.some(u => u.c === c));
+    if (cand.length === 0) cand = POLY_PALETTE;
+    const nb = used.filter(u => MEGA_NORMALS[i].dot(u.n) > 0.2).map(u => u.c);
+    let best = cand[0], bestScore = -1;
+    for (const c of cand) {
+      let minD = Infinity;
+      for (const nc of nb) minD = Math.min(minD, _rgbDist(c, nc));
+      if (minD > bestScore) { bestScore = minD; best = c; }
+    }
+    MEGA_FACE_COLOR[i] = best;
+    used.push({ n: MEGA_NORMALS[i], c: best });
   }
+  // 第二遍：交换爬山——反复尝试交换两面颜色，提升整体「最小相邻色距」，直到无法改进
+  const colors = MEGA_FACE_COLOR.slice();
+  let cur = adjMin(colors);
+  for (let iter = 0; iter < 500; iter++) {
+    let bi = -1, bj = -1, bscore = cur;
+    for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
+      const t = colors[i]; colors[i] = colors[j]; colors[j] = t;
+      const s = adjMin(colors);
+      const t2 = colors[i]; colors[i] = colors[j]; colors[j] = t2;
+      if (s > bscore) { bscore = s; bi = i; bj = j; }
+    }
+    if (bi < 0) break;
+    const t = colors[bi]; colors[bi] = colors[bj]; colors[bj] = t;
+    cur = bscore;
+  }
+  MEGA_FACE_COLOR = colors;
+  for (let i = 0; i < N; i++) COLOR_NAME_BY_FACE[i] = HEX_NAME[colors[i]] || ('#' + colors[i].toString(16).padStart(6, '0'));
 }
 // 贴纸内缩：对凸多边形做真正的「平行内缩」—— 每条边沿内法线整体平移固定距离 d，
 // 新顶点取相邻两条平移后直线的交点。这样任意相邻两贴纸的黑缝恒为 2*d，与块的形状无关。
