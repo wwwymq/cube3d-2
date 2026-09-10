@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.2.0" name="app-version">
+<meta content="2.2.1" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -4566,6 +4566,32 @@ document.getElementById('schemeSwitch').addEventListener('click', (e) => {
     updateRecordBar();
     opLog.length = 0; renderOpLog();
     resetRun();
+  }
+});
+
+// 八面体分支切换（转面型 / 转角型）：作废该模式缓存并重建以应用新轴类型
+document.getElementById('octaTurnSwitch').addEventListener('click', (e) => {
+  const btn = e.target.closest('.mode-btn');
+  if (!btn) return;
+  const name = btn.dataset.turn;
+  if ((name !== 'face' && name !== 'vertex') || name === OCTA_TURN || isRotating) return;
+  // 分支的轴/切法/块数完全不同，同样作废本模式所有缓存，避免切回时复活残留打乱态
+  clearPuzzleCacheForMode(MODE);
+  OCTA_TURN = name;
+  saveOctaTurn();
+  document.querySelectorAll('#octaTurnSwitch .mode-btn').forEach(b => b.classList.toggle('active', b === btn));
+  if (MODE === 'octa') {
+    buildPuzzle();   // 应用新分支并复原
+    // 切换分支等同于重置：清空进度与计时（与 setMode/setOrder 一致）
+    history.length = 0;
+    scrambleMoves.length = 0;
+    moveCount = 0;
+    movesEl.textContent = '0';
+    updateRecordBar();
+    opLog.length = 0; renderOpLog();
+    resetRun();
+    fitCamera();
+    requestRender();
   }
 });
 

@@ -90,7 +90,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 / 八面体 / 二十面体 · 工程说明</h1>
-  <span class="ver">app-version 2.2.0</span>
+  <span class="ver">app-version 2.2.1</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、五种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -444,6 +444,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">16. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>2.2.1</code></td><td><strong>修复八面体「类型」选择器无法切换</strong>：v2.2.0 漏挂 <code>#octaTurnSwitch</code> 点击监听，点「转角/转面」无反应。补上后：点击作废该模式缓存 → 重建 → 重置进度/计时并 <code>fitCamera</code> 重绘；已验证转角(3 轴/90°)↔转面(4 轴/120°)往返、转角下转动+撤销、分支记忆。</td></tr>
     <tr><td><code>2.2.0</code></td><td><strong>八面体新增「转面 / 转角」分支选择器 + 修正转角型层划分</strong>。八面体顶栏新增「类型」切换（<code>OCTA_TURN</code>，持久化 <code>cube_octa_turn</code>）：转面 = 4 面心轴 120°（原实现）；转角 = 3 顶点轴 <strong>90°</strong>（每顶点 4 个三角面），判定复用 <code>vertexTurnDetermine</code>。修正转角型层划分：刀数从 <code>floor(N/2)</code> 改为 <code>N−1</code>（沿「顶点 → 相邻顶点平面」1/N 等分，切面投影恰为平行于对边的线），每个三角面成为完整 N×N 网格（每面格数 = N²），消除面心附近的细长碎片；几何缓存键加入分支（<code>多面体:F/V:阶数</code>）。<code>isCenter</code> 改为更稳健规则：五魔方恒标记，其余模式仅 slab 全 0 的格才标记。</td></tr>
     <tr><td><code>2.1.2</code></td><td><strong>修复八面体「点面中心被判为转视角」</strong>：面心块此前被当作固定中心（<code>isCenter</code>）排除在层选择外，点面中心会落空成转视角；但转面型八面体的面心块随相邻层转动、是可动块。现仅对「面心为固定块」的模式（五魔方 / 二十面体）标记 <code>isCenter</code>，八面体面心可正常抓取并转动（自检 576/576 抓取块进入所选层）。</td></tr>
     <tr><td><code>2.1.1</code></td><td><strong>修正八面体旋转判定 + 中间层可转；二十面体改为转角型</strong>。八面体（转面型）改用金字塔式判定：按拖拽方向与各轴切向速度 <code>axis×p</code> 对齐选轴，候选轴限定在抓取块所在外层/中间层，层号取抓取块 slab（含 <code>0</code> = 中间层）——修复此前层号被写成 1 导致中间层永远转不动。二十面体改采经典的转角型（Dogic/Impossiball）：12 顶点对跖配对成 6 根顶点轴、单步 72°，切割为「每面中心块 + 3 顶点尖」的对称结构（3 阶每面 4 格 / 80 贴纸），判定同金字塔（拖向哪个顶点就转哪个顶点）；转角型不再涂灰。选层/朝向群/动作表/存档与转面型共用；阶数 2–10。</td></tr>
