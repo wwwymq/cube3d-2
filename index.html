@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.2.1" name="app-version">
+<meta content="2.2.2" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -3568,7 +3568,9 @@ function vertexTurnDetermine(nF, drag3D, p) {
   vPlus.addScaledVector(nF, -vPlus.dot(nF));
   const sign = drag3D.dot(vPlus) >= 0 ? 1 : -1;
   let layerCoord = 1;
-  if (startCubie) { const k = slabsNow(startCubie)[ai]; if (k >= 1) layerCoord = k; } // 层深（1 = 最外层）
+  // 层深 = 抓取块在该顶点轴上的 slab 取绝对值。slab 带符号（正端/负端顶点），
+  // 金字塔的 slab 恒为正所以 `k>=1` 够用；这里若只认正端，负端那一半的拖拽会选错层 → 转不动。
+  if (startCubie && ai >= 0) { const k = slabsNow(startCubie)[ai]; if (k !== 0) layerCoord = Math.abs(k); }
   const center = MEGA_FACE_CENTER[fi];
   const valid = bestAlign > 0 && drag3D.length() > 1e-6;
   return { nF, cand, bestG: bestVi, bestScore: bestAlign, axis, center, vPlus, sign, startLayers: [], valid, layerCoord };
