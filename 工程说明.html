@@ -90,7 +90,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 / 八面体 / 二十面体 · 工程说明</h1>
-  <span class="ver">app-version 2.3.1</span>
+  <span class="ver">app-version 2.4.0</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、五种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -192,9 +192,9 @@
 
   <h3 id="model-poly">6.4 八面体 / 二十面体（转面 / 转角多面体）</h3>
   <ul>
-    <li>两者都存在「<strong>转面型</strong>（轴在面心）/ <strong>转角型</strong>（轴在顶点）」两种玩法，<strong>均由顶栏「类型」选择器切换</strong>（八面体 <code>OCTA_TURN</code> / 二十面体 <code>ICO_TURN</code>，持久化键 <code>cube_octa_turn</code> / <code>cube_ico_turn</code>；切换作废该模式缓存并重置进度）：八面体转面 = 4 根面心轴、120°，转角 = 3 根顶点轴、90°；二十面体转面 = 10 根面心轴、120°（切深 0.764·rIn），转角 = 6 根顶点轴、72°（与五魔方对偶，Dogic / Impossiball 风格）。</li>
+    <li>两者都存在「<strong>转面型</strong>（轴在面心）/ <strong>转角型</strong>（轴在顶点）」两种玩法，<strong>均由顶栏「类型」选择器切换</strong>（八面体 <code>OCTA_TURN</code> / 二十面体 <code>ICO_TURN</code>，持久化键 <code>cube_octa_turn</code> / <code>cube_ico_turn</code>；切换重置进度）：八面体转面 = 4 根面心轴、120°，转角 = 3 根顶点轴、90°；二十面体转面 = 10 根面心轴、120°，转角 = 6 根顶点轴、72°。<strong>二十面体两分支共用同一套切块（v2.4.0）</strong>：切块恒为顶点切平面网格（规则三角格），转面分支由 <code>applyTurnBranchLayers()</code> 把选层轴系换成面心轴、层边界沿面轴把直径 N 等分（贯穿整体的平行层），不另切块。</li>
     <li>顶点几何由 <code>makeOctahedron()</code> / <code>makeIcosahedron()</code> 生成，返回与 <code>makeDodecahedron()</code> 同构的 <code>{VV, adj, faces}</code>：面 = 三个「两两相邻」顶点构成的三角。顶点归一到外接球半径 √3。<code>buildMegaminx()</code> 泛化为按 <code>FT_CFG[faceTurnKind()]</code>（面边数 <code>sides</code>、单步转角 <code>turn</code>）与轴类型（面心 / 顶点）构建；几何缓存键为 <code>多面体:阶数</code>。</li>
-    <li><strong>层切边界与刀数</strong>：沿每根轴按 <code>delta/N</code> 从外层边界 <code>tOuter</code> 向内切 <code>K</code> 刀。转面型 <code>tOuter = rIn</code>（外壳面）、<code>delta = rIn − 棱上邻顶点在轴上的投影</code>、<code>K = floor(N/2)</code>（与五魔方一致，中央留一大块）；转角型 <code>tOuter = R</code>（顶点平面）、<code>delta = R − 相邻顶点在顶点轴上的投影</code>、<strong><code>K = N−1</code></strong>——顶点切平面投影到面上恰为「平行于对边」的线，按 1/N 等分切 N−1 刀，每个三角面才是完整的 N×N 三角网格（每面格数 = N²）；若照搬 <code>floor(N/2)</code>，网格只切一半、面心附近会挤出细长碎片（v2.2.0 修正）。<code>MEGA_RIN</code> 存 <code>tOuter</code>（供 <code>megaSlabOf</code>），<code>MEGA_RIN_FACE</code> 存面心距离（供外壳）。</li>
+    <li><strong>层切边界与刀数</strong>：沿每根轴按 <code>delta/N</code> 从外层边界 <code>tOuter</code> 向内切 <code>K</code> 刀。八面体转面型 <code>tOuter = rIn</code>（外壳面）、<code>delta = rIn − 棱上邻顶点在轴上的投影</code>、<code>K = floor(N/2)</code>（与五魔方一致）；转角型与<strong>二十面体（两分支恒用）</strong>：<code>tOuter = R</code>（顶点平面）、<code>delta = R − 相邻顶点在顶点轴上的投影</code>、<strong><code>K = N−1</code></strong>——顶点切平面投影到面上恰为「平行于对边」的线，按 1/N 等分切 N−1 刀，每个三角面才是完整的 N×N 三角网格（每面格数 = N²）；若照搬 <code>floor(N/2)</code>，网格只切一半、面心附近会挤出细长碎片（v2.2.0 修正；v2.3.1 的二十面体转面用 0.764·rIn 切深仍产碎片，v2.4.0 起二十面体转面不再切块、改在顶点切块上按面轴选层）。<code>MEGA_RIN</code> 存活动轴系的 <code>tOuter</code>（供 <code>megaSlabOf</code>），<code>MEGA_RIN_FACE</code> 存面心距离（供外壳）。</li>
     <li><strong>判定</strong>：<code>octaDetermine</code>（转面型，参照金字塔）用拖拽方向与各轴切向速度 <code>axis×p</code> 对齐选轴，候选轴限定在「抓取块所在外层 / 中间层」，层号取抓取块 slab（<strong>含 0 = 中间层</strong>，修复中间层不可转）；<code>vertexTurnDetermine</code>（转角型）在三角面上取抓取所朝向的顶点为轴（比较拖拽与各顶点对边方向），层号取抓取块在该顶点轴的 slab。</li>
     <li>面心格 <code>isCenter</code> 仅对「面心为固定块」的模式（五魔方：相邻面心互不移动；二十面体转角型：面心不在任何顶点尖内）标记，将其排除在层选择外（点它拖拽视角）；<strong>八面体面心块会随相邻层转动、是可动块，故不标记</strong>，否则点在面中心会被判为空白 → 误转视角。</li>
     <li>相邻面阈值 <code>MEGA_ADJ_MIN</code> 仍按几何推出（供 <code>megaDetermine</code> 用）；转角型不涂灰（偶数阶无「中间固定块」）。</li>
@@ -444,6 +444,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">16. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>2.4.0</code></td><td><strong>二十面体转面重做（按设计图）</strong>：切块统一为顶点切平面 <code>K=N−1</code> 规则三角网格（转角版已验证正确的切块，转角分支行为不变）；转面分支不再按面轴切块（v2.3.1 该切块产生不规则碎片），改为在同一套块上按面心轴把直径 N 等分选层（贯穿整体的平行切层）。两分支共用同一几何，<code>applyTurnBranchLayers()</code> 切换选层轴系并重算 <code>initialSlabs</code>、作废动作表。自检：两分支块一致（9 格/面、180 贴纸），转面判定全扫描 540/540 命中，打乱↔逆序复原；五魔方 / 八面体（转面 4 轴 120°、转角 3 轴 90°）/ 金字塔 / 立方体无回归。</td></tr>
     <tr><td><code>2.3.1</code></td><td><strong>递增 <code>COLOR_MATRIX_VER</code> 3→4</strong>：八面体/二十面体几何多轮重做后槽位排序已变，旧存档矩阵（形状可能仍相同）会在载入/切分支后被贴图，表现为「面是错乱的」；旧矩阵现一律判不兼容并复位复原态。自检确认：复原态每面单色；二十面体转面单层转动影响 10 面（自身环 + 3 相邻内圈 + 6 共享顶点角格）、其余 11 面不动。</td></tr>
     <tr><td><code>2.3.0</code></td><td><strong>二十面体新增「转面 / 转角」分支选择器</strong>：与八面体共用顶栏「类型」切换（<code>ICO_TURN</code>，持久化 <code>cube_ico_turn</code>）。转面 = 10 面心轴 120°（切深 0.764·rIn，3 阶每面 15 格 / 300 贴纸，判定走 <code>megaDetermine</code>）；转角 = 6 顶点轴 72°（默认，完整 N×N 网格）。<code>isCenter</code> 判定统一：转面型豁免自身面轴后 slab 全 0 才是固定中心，转角型须 slab 全 0。</td></tr>
     <tr><td><code>2.2.2</code></td><td><strong>修复转角型「只有一半拖拽能转动」</strong>（八面体转角 / 二十面体转角）：<code>vertexTurnDetermine</code> 层号沿用金字塔的 <code>if (k &gt;= 1)</code> 写法，而金字塔 slab 恒为正、顶点轴 slab 带符号（轴负端 k≤−1），负端拖拽层号被默认成 1 → 选错层。改为 <code>layerCoord = |k|</code>。全表面自检：二十面体 3/4 阶 540/540、960/960，八面体转角 3/4 阶 216/216、384/384（负端用例约占一半）全部通过。</td></tr>

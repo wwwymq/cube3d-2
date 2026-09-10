@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.3.1" name="app-version">
+<meta content="2.4.0" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -2643,7 +2643,9 @@ function buildMegaminx() {
   const vertexTurn = isVertexTurn();           // 转角型：轴在顶点（二十面体恒为转角；八面体可选）
   MEGA_TURN = vertexTurn ? (cfg.turnVertex || cfg.turn) : cfg.turn; // 单步转角（按轴类型）
   // 几何缓存按「多面体 + 转面/转角分支 + 阶数」区分（两者轴/切法/块数不同）
-  const cacheKey = kind + (vertexTurn ? ':V' : ':F') + ':' + MEGA_ORDER;
+  // 二十面体例外：切块恒为「顶点切平面 K=N-1」（规则三角网格，不随分支改变），
+  // 转面分支只是在这同一套块上按面心轴等分选层（见 applyTurnBranchLayers）。
+  const cacheKey = kind + (kind === 'octa' ? (vertexTurn ? ':V' : ':F') : '') + ':' + MEGA_ORDER;
   let faces, VV, adj, prepared, rIn, delta, K, t, axes;
   const _mg = megaGeoCache[cacheKey];
   if (_mg) {
@@ -2673,7 +2675,7 @@ function buildMegaminx() {
   //  - 转角（二十面体 / 八面体转角分支）：顶点两两对跖配对，u = 顶点方向。
   axes = [];
   const paired = new Set();
-  if (vertexTurn) {
+  if (vertexTurn || kind === 'icosa') {
     for (let i = 0; i < VV.length; i++) {
       if (paired.has(i)) continue;
       for (let j = i + 1; j < VV.length; j++) {
@@ -2707,7 +2709,7 @@ function buildMegaminx() {
   //  - 面转向：tOuter = rIn（外壳面），delta = rIn − 该面棱上邻顶点在轴上的投影（五魔/八面体通用）。
   //  - 转角：tOuter = R（顶点所在平面），delta = R − 相邻顶点在顶点轴上的投影。
   let tOuter;
-  if (vertexTurn) {
+  if (vertexTurn || kind === 'icosa') {
     tOuter = VV[0].length() * MEGA_SCALE;
     const nb = adj[axes[0].a][0];               // 顶点 axes[0].a 的一个相邻顶点
     delta = tOuter - axes[0].u.dot(VV[nb]) * MEGA_SCALE;
@@ -2728,14 +2730,14 @@ function buildMegaminx() {
   //  - 面转向：K = floor(N/2)（与五魔方一致，中央留一大块）。
   //  - 转角型：K = N-1。顶点切平面投影到面上恰好是「平行于对边」的线，按 1/N 等分切 N-1 刀，
   //    每个三角面才是完整的 N×N 三角网格；若照搬 floor(N/2)，网格只切一半、面心附近会挤出细长碎片。
-  const K = vertexTurn ? Math.max(1, MEGA_ORDER - 1) : Math.max(1, Math.floor(MEGA_ORDER / 2));
+  const K = (vertexTurn || kind === 'icosa') ? Math.max(1, MEGA_ORDER - 1) : Math.max(1, Math.floor(MEGA_ORDER / 2));
   t = [];                                     // t[m] = 第 m 刀位置，t[0] = 外层边界
   for (let m = 0; m <= K; m++) t.push(tOuter - delta * m / MEGA_ORDER);
   MEGA_LAYER_DOT = 0.70;                            // 兜底用的余弦阈值（coords 是单位向量）
   // 缓存层结构，供 megaSlabOf 与层判定复用
   MEGA_RIN = tOuter; MEGA_DELTA = delta; MEGA_K = K; MEGA_T = t; MEGA_AXES = axes;
   MEGA_FACE_AXIS = new Array(faces.length).fill(null);
-  if (!vertexTurn) axes.forEach((ax, ai) => { MEGA_FACE_AXIS[ax.a] = { ai, sign: 1 }; MEGA_FACE_AXIS[ax.b] = { ai, sign: -1 }; });
+  if (!vertexTurn && kind !== 'icosa') axes.forEach((ax, ai) => { MEGA_FACE_AXIS[ax.a] = { ai, sign: 1 }; MEGA_FACE_AXIS[ax.b] = { ai, sign: -1 }; });
   MEGA_VV = VV; MEGA_FACES = faces;
 
   // 在 12 个外壳面上撒三角网格采样点（每个面 5 个扇形拼满），用 megaSlabOf 反推所属块 → 去重得到全部可见块
@@ -2916,6 +2918,8 @@ function buildMegaminx() {
   if (kind === 'mega') computeMegaFaceColors();
   else computePolyFaceColors(faces.length);
 
+  applyTurnBranchLayers();      // 二十面体转面分支：把选层轴系从顶点轴换到面心轴（切块不变）
+
   // mesh 模式：只算分区（cell 中心/法线/颜色），不建 cubie 实体几何（彻底剥离实体几何依赖）
   if (MESH_MODE) {
     megaPrepared = prepared;
@@ -2924,6 +2928,49 @@ function buildMegaminx() {
   }
 
 
+}
+
+// ---------- 二十面体：转面/转角共用同一套切块，只切换「选层轴系」 ----------
+// 切块恒为「顶点切平面 K=N-1」（每个面 = 完整的 N×N 规则三角网格）。
+//  - 转角分支：活动轴 = 顶点轴（切块的原生层），行为与旧版完全一致；
+//  - 转面分支：活动轴换成面心轴，层边界沿面轴把整个直径 N 等分（t = rIn·(1−m/N)），
+//    即「贯穿整个多面体的平行层」（三阶 = 3 张贯穿切面）。顶点/面轴旋转都是整体
+//    对称变换，这套块绕任一轴系转层时块仍映射到块，两分支天然共用同一几何。
+function applyTurnBranchLayers() {
+  if (MODE !== 'icosa') return;
+  const _mg = megaGeoCache['icosa:' + MEGA_ORDER];
+  if (isVertexTurn()) {                    // 转角：恢复顶点轴层（切块原生）
+    if (_mg) {
+      MEGA_AXES = _mg.MEGA_AXES; MEGA_T = _mg.MEGA_T; MEGA_K = _mg.MEGA_K;
+      MEGA_RIN = _mg.MEGA_RIN; MEGA_DELTA = _mg.MEGA_DELTA; MEGA_FACE_AXIS = _mg.MEGA_FACE_AXIS;
+    }
+    MEGA_TURN = FT_CFG.icosa.turnVertex;
+  } else {                                 // 转面：面心轴 + 全深度 N 等分
+    const axes = [];
+    const paired = new Set();
+    for (let i = 0; i < MEGA_FACES.length; i++) {
+      if (paired.has(i)) continue;
+      for (let j = i + 1; j < MEGA_FACES.length; j++) {
+        if (paired.has(j)) continue;
+        if (MEGA_FACES[i].n.dot(MEGA_FACES[j].n) < -0.999) {
+          axes.push({ u: MEGA_FACES[i].n.clone(), a: i, b: j });
+          paired.add(i); paired.add(j);
+          break;
+        }
+      }
+    }
+    const rIn = MEGA_RIN_FACE, N = MEGA_ORDER;
+    const K = Math.max(1, N - 1);
+    const t = [];
+    for (let m = 0; m <= K; m++) t.push(rIn - (rIn * m) / N);
+    MEGA_AXES = axes; MEGA_T = t; MEGA_K = K; MEGA_RIN = rIn; MEGA_DELTA = rIn;
+    MEGA_FACE_AXIS = new Array(MEGA_FACES.length).fill(null);
+    axes.forEach((ax, ai) => { MEGA_FACE_AXIS[ax.a] = { ai, sign: 1 }; MEGA_FACE_AXIS[ax.b] = { ai, sign: -1 }; });
+    MEGA_TURN = FT_CFG.icosa.turn;
+  }
+  // 贴纸的 initialSlabs 依赖活动轴系，需重算；动作表按分支区分，作废重建
+  for (const s of meshStickers) s.userData.initialSlabs = megaSlabOf(s.userData.initialCenter).slice();
+  MOVE_TABLE = null; MOVE_TABLE_KEY = '';
 }
 
 // 按当前模式重建谜题（先清理旧块，避免模式切换后残留上一个谜题的几何体）
