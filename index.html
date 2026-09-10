@@ -4912,6 +4912,9 @@ window.addEventListener('resize', () => {
     var bgEl = document.getElementById('bgColor');
     return {
       order: orderOf(),
+      // 转面/转角分支（动作码与矩阵槽位按分支编码）。须写 null 而非 undefined：
+      // undefined 会被 JSON.stringify 丢弃，App Inventor 桥接下分支键（localStorage）不可靠，分支必须随存档走。
+      br: (MODE === 'octa' || MODE === 'icosa') ? turnBranchOf() : null,
       moveCount: (typeof moveCount !== 'undefined') ? moveCount : 0,
       // 计时：必须把「正在计时进行中的这段」(now - start) 一并折入 elapsed 再存，
       // 否则正常运行时 timer.elapsed 一直为 0（只有 stopRun 才累加），刷新后计时归零。
@@ -5008,6 +5011,14 @@ window.addEventListener('resize', () => {
       // 关键：调 setOrder 而非 buildCube，否则 orderVal 输入框与 UI 文字仍显示旧值
       if (order !== orderOf() && typeof window.setOrder === 'function') {
         window.setOrder(order);
+      }
+      // 分支记忆：存档的动作码/矩阵槽位按「当时的转面/转角分支」编码，先切回该分支再贴图。
+      // （App Inventor 桥接下 localStorage 分支键不可靠，分支随存档走；两分支几何/轴系不同必须重建。）
+      if ((ms.br === 'face' || ms.br === 'vertex') && (MODE === 'octa' || MODE === 'icosa') && ms.br !== turnBranchOf()) {
+        setTurnBranch(ms.br);
+        clearPuzzleCacheForMode(MODE);
+        buildPuzzle();
+        if (typeof updateModeUI === 'function') updateModeUI(); // 按当前分支刷新选择器高亮（在贴图/相机流程之后仍保持正确）
       }
       // 统一快速恢复：按颜色矩阵把状态直接贴图到标准位白色方块（不重放、不反推姿态）。
       // 选层/转动/判定均为几何实现，故贴图后即与真实几何状态视觉/行为一致。
