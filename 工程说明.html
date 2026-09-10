@@ -90,7 +90,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 / 八面体 / 二十面体 · 工程说明</h1>
-  <span class="ver">app-version 2.1.0</span>
+  <span class="ver">app-version 2.1.1</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、五种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -103,9 +103,9 @@
     <tr><td><code>mega</code></td><td>五魔方 Megaminx</td><td>2–10</td><td>72° (<code>2π/5</code>)</td><td>正十二面体 12 面</td></tr>
     <tr><td><code>pyra</code></td><td>金字塔 Pyraminx</td><td>3–20</td><td>120° (<code>2π/3</code>)</td><td>正四面体 4 面</td></tr>
     <tr><td><code>octa</code></td><td>八面体 Octahedron</td><td>2–10</td><td>120° (<code>2π/3</code>)</td><td>正八面体 8 面</td></tr>
-    <tr><td><code>icosa</code></td><td>二十面体 Icosahedron</td><td>2–10</td><td>120° (<code>2π/3</code>)</td><td>正二十面体 20 面</td></tr>
+    <tr><td><code>icosa</code></td><td>二十面体 Icosahedron（转角型）</td><td>2–10</td><td>72° (<code>2π/5</code>)</td><td>正二十面体 12 顶点 → 6 轴</td></tr>
   </table>
-  <p>五种模式共用同一套「贴纸 mesh + 颜色矩阵 + 整数动作码 + 层选择/转轴动画」骨架。其中 <code>cube</code> 与 <code>pyra</code> 各有独立判定；<code>mega</code> / <code>octa</code> / <code>icosa</code> 三者共用同一套<strong>「面转向多面体」引擎</strong>（<code>isFaceTurn()</code>），差异只在面的边数、面数、单步转角与切深。</p>
+  <p>五种模式共用同一套「贴纸 mesh + 颜色矩阵 + 整数动作码 + 层选择/转轴动画」骨架。其中 <code>cube</code> 与 <code>pyra</code> 各有独立判定；<code>mega</code> / <code>octa</code>（<strong>转面型</strong>，轴在面心）/ <code>icosa</code>（<strong>转角型</strong>，轴在顶点）共用同一套多面体分层引擎（<code>isFaceTurn()</code>），差异只在面边数、轴类型、单步转角与层切边界。</p>
 
   <!-- ============ 2 ============ -->
   <h2 class="sec" id="stack">2. 技术栈与运行</h2>
@@ -190,15 +190,15 @@
     <li>转轴恒为 4 条顶点轴，<strong>轴方向恒正向</strong>（<code>sign=+1</code>），层号由抓取块在该轴的 slab 决定。</li>
   </ul>
 
-  <h3 id="model-poly">6.4 八面体 / 二十面体（面转向多面体）</h3>
+  <h3 id="model-poly">6.4 八面体 / 二十面体（转面 / 转角多面体）</h3>
   <ul>
-    <li>与五魔方同属「面转向」：转轴 = 面心方向，<code>MEGA_AXES</code> 由正对（对跖）两面配成（八面体 8 面 → 4 轴，二十面体 20 面 → 10 轴），单步 120°（<code>2π/3</code>）。</li>
-    <li>顶点几何由 <code>makeOctahedron()</code> / <code>makeIcosahedron()</code> 生成，返回与 <code>makeDodecahedron()</code> 同构的 <code>{VV, adj, faces}</code>：面 = 三个「两两相邻」顶点构成的三角（三角面多面体中，任一两两相邻顶点三元组恰是一个面）。顶点归一到外接球半径 √3。</li>
-    <li><code>buildMegaminx()</code> 泛化为按 <code>FT_CFG[faceTurnKind()]</code> 构建：<code>sides</code>（面边数 = 采样扇区数，五魔 5 / 八·二十 3）、<code>turn</code>（单步转角）、<code>deltaRatio</code>（切深比例）。几何缓存键为 <code>多面体:阶数</code>。</li>
-    <li>相邻面判定阈值 <code>MEGA_ADJ_MIN</code> 由几何推出（最接近的非自身面法线点积 × 0.9）：五魔≈0.40 / 八面体≈0.30 / 二十面体≈0.67，避免写死 <code>[0.3,0.6]</code> 区间误杀二十面体。</li>
-    <li>二十面体相邻面夹角大（≈41.8°），通用切深公式会取到背面顶点、切出细屑块 → <code>FT_CFG.icosa.deltaRatio = 0.764</code>（改用与五魔方同比例的切深）。</li>
-    <li>配色：五魔方沿用 6/12 色方案；八面体 / 二十面体无公认标准配色，按面索引从 <code>POLY_PALETTE</code> 取色。面标签按面数截取（A~H / A~T）。外壳为对应正多面体（八面体半径因子 √3；十二 / 二十面体 ≈1.258）。</li>
-    <li>朝向吸附（<code>ORIENT_GROUP</code>）由各自转轴 × ±120° 生成（八面体 24 元 / 二十面体 60 元），与 <code>snapToCanonMesh</code> 通用。</li>
+    <li>两者都存在「<strong>转面型</strong>（轴在面心）/ <strong>转角型</strong>（轴在顶点）」两种玩法。本应用：八面体取<strong>转面型</strong>（8 面 → 4 根面心轴，单步 120°）；二十面体取<strong>转角型</strong>（12 顶点 → 6 根顶点轴，单步 72°，与五魔方对偶，Dogic / Impossiball 风格）。</li>
+    <li>顶点几何由 <code>makeOctahedron()</code> / <code>makeIcosahedron()</code> 生成，返回与 <code>makeDodecahedron()</code> 同构的 <code>{VV, adj, faces}</code>：面 = 三个「两两相邻」顶点构成的三角。顶点归一到外接球半径 √3。<code>buildMegaminx()</code> 泛化为按 <code>FT_CFG[faceTurnKind()]</code>（面边数 <code>sides</code>、单步转角 <code>turn</code>）与轴类型（面心 / 顶点）构建；几何缓存键为 <code>多面体:阶数</code>。</li>
+    <li><strong>层切边界</strong>：沿每根轴按 <code>delta/N</code> 从外层边界 <code>tOuter</code> 向内切 <code>K=floor(N/2)</code> 刀。转面型 <code>tOuter = rIn</code>（外壳面）、<code>delta = rIn − 棱上邻顶点在轴上的投影</code>；转角型 <code>tOuter = R</code>（顶点平面）、<code>delta = R − 相邻顶点在顶点轴上的投影</code>。<code>MEGA_RIN</code> 存 <code>tOuter</code>（供 <code>megaSlabOf</code>），<code>MEGA_RIN_FACE</code> 存面心距离（供外壳）。</li>
+    <li><strong>判定</strong>：<code>octaDetermine</code>（转面型，参照金字塔）用拖拽方向与各轴切向速度 <code>axis×p</code> 对齐选轴，候选轴限定在「抓取块所在外层 / 中间层」，层号取抓取块 slab（<strong>含 0 = 中间层</strong>，修复中间层不可转）；<code>vertexTurnDetermine</code>（转角型）在三角面上取抓取所朝向的顶点为轴（比较拖拽与各顶点对边方向），层号取抓取块在该顶点轴的 slab。</li>
+    <li>相邻面阈值 <code>MEGA_ADJ_MIN</code> 仍按几何推出（供 <code>megaDetermine</code> 用）；转角型不涂灰（偶数阶无「中间固定块」）。</li>
+    <li>配色：五魔方沿用 6/12 色方案；八面体 / 二十面体按面索引从 <code>POLY_PALETTE</code> 取色。面标签按面数截取（A~H / A~T）。外壳为对应正多面体（八面体半径因子 √3；十二 / 二十面体 ≈1.258，用 <code>MEGA_RIN_FACE</code>）。</li>
+    <li>朝向吸附（<code>ORIENT_GROUP</code>）由各自转轴 × 单步转角生成（八面体 24 元 / 二十面体 60 元），与 <code>snapToCanonMesh</code> 通用。</li>
   </ul>
 
   <h3 id="model-ud">6.5 userData 字段约定</h3>
@@ -443,7 +443,8 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">16. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
-    <tr><td><code>2.1.0</code></td><td><strong>新增「八面体」「二十面体」两种正多面体模式</strong>（均为面转向：拖动某一面转动该层，单步 120°，阶数 2–10）。复用五魔方面转向引擎：新增 <code>makeOctahedron()/makeIcosahedron()</code>（面 = 两两相邻顶点三元组，顶点归一到外接球半径 √3），<code>buildMegaminx()</code> 按 <code>FT_CFG</code>（面边数/转角/切深）泛化；<code>isFaceTurn()</code> 统一 mega/octa/icosa 的判定、选层、朝向群、面标签、动作表与存档分支。相邻面阈值、配色、外壳、切深均按多面体自适应（二十面体切深取 0.764·rIn 以避免细屑块）。复原判定、颜色矩阵存档/恢复、撤销、打乱、灵敏度、自适应视角全部适用（详见 README）。</td></tr>
+    <tr><td><code>2.1.1</code></td><td><strong>修正八面体旋转判定 + 中间层可转；二十面体改为转角型</strong>。八面体（转面型）改用金字塔式判定：按拖拽方向与各轴切向速度 <code>axis×p</code> 对齐选轴，候选轴限定在抓取块所在外层/中间层，层号取抓取块 slab（含 <code>0</code> = 中间层）——修复此前层号被写成 1 导致中间层永远转不动。二十面体改采经典的转角型（Dogic/Impossiball）：12 顶点对跖配对成 6 根顶点轴、单步 72°，切割为「每面中心块 + 3 顶点尖」的对称结构（3 阶每面 4 格 / 80 贴纸），判定同金字塔（拖向哪个顶点就转哪个顶点）；转角型不再涂灰。选层/朝向群/动作表/存档与转面型共用；阶数 2–10。</td></tr>
+    <tr><td><code>2.1.0</code></td><td><strong>新增「八面体」「二十面体」两种正多面体模式</strong>（阶数 2–10）。八面体为转面型（8 面 → 4 面心轴，120°）；二十面体为转角型（12 顶点 → 6 顶点轴，72°）。复用五魔方分层引擎：新增 <code>makeOctahedron()/makeIcosahedron()</code>（面 = 两两相邻顶点三元组，顶点归一到外接球半径 √3），<code>buildMegaminx()</code> 按 <code>FT_CFG</code>（面边数/转角）与轴类型泛化；<code>isFaceTurn()</code> 统一 mega/octa/icosa 的选层、朝向群、面标签、动作表与存档分支。复原判定、颜色矩阵存档/恢复、撤销、打乱、灵敏度、自适应视角全部适用（详见 README）。</td></tr>
     <tr><td><code>2.0.2</code></td><td><strong>移除体素 cubie 模式残留，mesh 成为唯一渲染与判定路径</strong>：三种谜题统一基于贴纸 mesh 几何，清理仍依赖旧体素结构的死代码与不可达分支（转动/选层/复原/颜色矩阵仍同一套，行为不变）。删除无调用点、且读体素 <code>cubie.position</code> 的经典立方体判定 <code>cubeDetermine</code> 及其唯一使用者 <code>projectDirToScreen</code>；<code>pointerdown</code> 删除读取 <code>hit.cubie.quaternion</code> 的体素 else 分支（射线只在贴纸 mesh 上拾取、命中恒为贴纸，该分支不可达）；<code>endPointer</code> 由 <code>MESH_MODE ? mesh : 经典分支</code> 收敛为单条 <code>startLayerRotationMesh</code>（三种模式判定均返回 <code>{axis, layerCoord, sign}</code>）；同步修正指向体素语义的误导注释。</td></tr>
     <tr><td><code>2.0.1</code></td><td><strong>修复「持久化整体失效（默认 MESH_MODE 下存档丢失）」</strong>：<code>hasGlobals()</code> 此前仅判断 <code>cubies.length</code>，而本应用默认 <code>MESH_MODE</code>、该模式下 <code>cubies</code> 恒为空，导致 <code>hasGlobals</code> 恒为 <code>false</code>、所有保存被静默拦截（刷新/切模式/改背景后进度全部丢失）。改为同时判断 <code>meshStickers</code>（mesh 模式）与 <code>cubies</code>（cubie 模式）任一就绪即可保存/恢复；App Inventor 的 WebViewString 桥接不受影响（详见 README）。</td></tr>
     <tr><td><code>2.0.0</code></td><td><strong>新增「拖拽灵敏度」统一调节</strong>：底栏新增「灵敏度」按钮，一个滑块统一调节 立方体/五魔方/金字塔 三种模式的转层触发阈值（对应屏幕拖拽距离）；灵敏度存入独立 <code>localStorage</code> 键 <code>cube_drag_sens</code>，重载后自动恢复（详见 README）。</td></tr>

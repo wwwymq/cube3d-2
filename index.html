@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.1.0" name="app-version">
+<meta content="2.1.1" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1597,11 +1597,10 @@ const megaGeoCache = Object.create(null); // 按阶数缓存五魔方几何（�
 // sides = 每个面的边数（采样时按此扇区数把面铺满）；turn = 单步转角；min/maxOrder = 阶数范围。
 // 三个几何生成器都把顶点归一到「外接球半径 √3」，与 makeDodecahedron 同尺度 → MEGA_SCALE 可共用。
 const FT_CFG = {
-  mega:  { sides: 5, turn: Math.PI * 2 / 5, minOrder: 2, maxOrder: 10, deltaRatio: 0 },
-  octa:  { sides: 3, turn: Math.PI * 2 / 3, minOrder: 2, maxOrder: 10, deltaRatio: 0 },
-  // 二十面体相邻面夹角大，「棱上邻顶点」投影落在背面 → 通用切深公式失真、会产生细屑块；
-  // 改用与五魔方同比例的切深（0.764·rIn），得到均匀无细屑的块。（deltaRatio>0 时覆盖公式值）
-  icosa: { sides: 3, turn: Math.PI * 2 / 3, minOrder: 2, maxOrder: 10, deltaRatio: 0.764 },
+  mega:  { sides: 5, turn: Math.PI * 2 / 5, minOrder: 2, maxOrder: 10 },
+  octa:  { sides: 3, turn: Math.PI * 2 / 3, minOrder: 2, maxOrder: 10 },
+  // 二十面体采用「转角」型（顶点轴，6 根）：每个顶点 5 个三角面 → 单步 72°（与五魔方对偶）。
+  icosa: { sides: 3, turn: Math.PI * 2 / 5, minOrder: 2, maxOrder: 10 },
 };
 // 八面体 / 二十面体配色：面数多、无公认标准配色，取一组明视色按黄金角轮转，尽量让相邻面不同色。
 const POLY_PALETTE = [
@@ -1624,6 +1623,9 @@ let MEGA_FACE_AXIS = []; // 面索引 → {ai, sign}：该面属于哪根轴的�
 let MEGA_T = [];         // 层切位置 t[0..K]，t[0] = 外壳面
 let MEGA_K = 1;          // 每端外层数 = floor(N/2)
 let MEGA_RIN = 0, MEGA_DELTA = 0;
+let MEGA_RIN_FACE = 0;      // 面心到中心距离（外壳面所在平面半径）；转角型下 MEGA_RIN 是顶点半径 R
+let MEGA_VV = [];           // 当前多面体顶点（未缩放）；转角型判定用
+let MEGA_FACES = [];        // 当前多面体面（含 vertIdx）；转角型判定用
 let MEGA_ADJ_MIN = 0.3; // 相邻面判定的下界（面法线点积）；由构建时各多面体真实相邻夹角推得
 // 点 x 落在每根轴的哪一层：k>0 → +u 侧第 k 层（1 = 最外层）；k<0 → -u 侧；k=0 → 中央块
 function megaSlabOf(x) {
@@ -1775,7 +1777,7 @@ function buildMeshMega(order) {
   // 让外壳内切面≈贴纸面（贴纸面≈MEGA_RIN + 抬升量）。取 1.258 → 内切球半径≈MEGA_RIN，使贴纸直接贴在多面体上、间隙极小且不穿模。
   const ftKind = faceTurnKind();
   // 外壳 = 与贴纸同尺度的黑色正多面体：正十二/二十面体 内切/外接比≈0.7947（×1.258），正八面体 =1/√3（×√3）。
-  const shellR = MEGA_RIN * (ftKind === 'octa' ? Math.sqrt(3) : 1.258);
+  const shellR = MEGA_RIN_FACE * (ftKind === 'octa' ? Math.sqrt(3) : 1.258);
   const shellGeo = ftKind === 'octa' ? new THREE.OctahedronGeometry(shellR)
     : ftKind === 'icosa' ? new THREE.IcosahedronGeometry(shellR)
     : new THREE.DodecahedronGeometry(shellR);
@@ -2612,7 +2614,7 @@ function buildMegaminx() {
     MEGA_NORMALS = _mg.MEGA_NORMALS; MEGA_FACE_CENTER = _mg.MEGA_FACE_CENTER;
     MEGA_RIN = _mg.MEGA_RIN; MEGA_DELTA = _mg.MEGA_DELTA; MEGA_K = _mg.MEGA_K;
     MEGA_T = _mg.MEGA_T; MEGA_AXES = _mg.MEGA_AXES; MEGA_FACE_AXIS = _mg.MEGA_FACE_AXIS;
-    MEGA_ERODE = _mg.MEGA_ERODE; MEGA_ADJ_MIN = _mg.MEGA_ADJ_MIN;
+    MEGA_ERODE = _mg.MEGA_ERODE; MEGA_ADJ_MIN = _mg.MEGA_ADJ_MIN; MEGA_RIN_FACE = _mg.MEGA_RIN_FACE;
   } else {
     ({ faces, VV, adj } = kind === 'octa' ? makeOctahedron() : kind === 'icosa' ? makeIcosahedron() : makeDodecahedron());
     MEGA_NORMALS = faces.map(f => f.n.clone());
@@ -2628,44 +2630,71 @@ function buildMegaminx() {
     MEGA_ADJ_MIN = adjMax * 0.9;
 
 
-  // 6 根转轴：12 个面法线两两反向配对
+  // 转轴：
+  //  - 面转向（五魔方/八面体）：面法线两两反向配对（五魔 6 轴 / 八面体 4 轴），u = 面心方向；
+  //  - 转角（二十面体）：12 个顶点两两对跖配对（6 根顶点轴），u = 顶点方向。
+  const vertexTurn = kind === 'icosa';
   axes = [];
   const paired = new Set();
-  for (let i = 0; i < faces.length; i++) {
-    if (paired.has(i)) continue;
-    for (let j = i + 1; j < faces.length; j++) {
-      if (paired.has(j)) continue;
-      if (faces[i].n.dot(faces[j].n) < -0.999) {
-        axes.push({ u: faces[i].n.clone(), a: i, b: j });
-        paired.add(i); paired.add(j);
-        break;
+  if (vertexTurn) {
+    for (let i = 0; i < VV.length; i++) {
+      if (paired.has(i)) continue;
+      for (let j = i + 1; j < VV.length; j++) {
+        if (paired.has(j)) continue;
+        if (VV[i].dot(VV[j]) < -0.999 * VV[i].lengthSq()) {
+          axes.push({ u: VV[i].clone().normalize(), a: i, b: j });
+          paired.add(i); paired.add(j);
+          break;
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < faces.length; i++) {
+      if (paired.has(i)) continue;
+      for (let j = i + 1; j < faces.length; j++) {
+        if (paired.has(j)) continue;
+        if (faces[i].n.dot(faces[j].n) < -0.999) {
+          axes.push({ u: faces[i].n.clone(), a: i, b: j });
+          paired.add(i); paired.add(j);
+          break;
+        }
       }
     }
   }
 
   // 面几何参数（已缩放）
   const rIn = faces[0].center.length() * MEGA_SCALE; // 内切球半径 = 外壳面所在平面
-  // 棱等分切割：从某面的顶点 V0 沿「立体棱」走到相邻顶点 V'，其在轴方向的投影降幅为 delta。
-  // 沿每根轴按 delta/N 等分，从外向内切 K = floor(N/2) 刀，得到每端 K 个外层 slab + 跨原点的
-  // 中央一大块（单段不切碎）。块数只由 K 决定：N=2,3 → K=1（标准 62 块）；N=4,5 → K=2。
-  function axisDelta(a) {
-    const fi = axes[a].a;
-    const ordered = faces[fi].vertIdx;
-    const oset = new Set(ordered);
-    let vp = null;
-    for (const nb of adj[ordered[0]]) if (!oset.has(nb)) { vp = VV[nb]; break; } // 立体棱邻居（不在本面顶点集内）
-    return rIn - axes[a].u.dot(vp) * MEGA_SCALE; // 顶点未缩放，需与 rIn 同尺度
+  MEGA_RIN_FACE = rIn;
+  // 层切边界：沿每根轴按 delta/N 从「外层边界 tOuter」向内切 K = floor(N/2) 刀，得到每端 K 个
+  // 外层 slab + 跨原点的中央一大块。块数只由 K 决定：N=2,3 → K=1；N=4,5 → K=2。
+  //  - 面转向：tOuter = rIn（外壳面），delta = rIn − 该面棱上邻顶点在轴上的投影（五魔/八面体通用）。
+  //  - 转角：tOuter = R（顶点所在平面），delta = R − 相邻顶点在顶点轴上的投影。
+  let tOuter;
+  if (vertexTurn) {
+    tOuter = VV[0].length() * MEGA_SCALE;
+    const nb = adj[axes[0].a][0];               // 顶点 axes[0].a 的一个相邻顶点
+    delta = tOuter - axes[0].u.dot(VV[nb]) * MEGA_SCALE;
+  } else {
+    const axisDelta = (a) => {
+      const fi = axes[a].a;
+      const ordered = faces[fi].vertIdx;
+      const oset = new Set(ordered);
+      let vp = null;
+      for (const nb of adj[ordered[0]]) if (!oset.has(nb)) { vp = VV[nb]; break; } // 立体棱邻居（不在本面顶点集内）
+      return rIn - axes[a].u.dot(vp) * MEGA_SCALE; // 顶点未缩放，需与 rIn 同尺度
+    };
+    delta = axisDelta(0);                       // 几何对称，取一根即可
+    tOuter = rIn;
   }
-  delta = axisDelta(0);                       // 几何对称，取一根即可（五魔方/八面体适用）
-  if (cfg.deltaRatio) delta = rIn * cfg.deltaRatio; // 二十面体：改用比例切深，避免细屑块
   const K = Math.max(1, Math.floor(MEGA_ORDER / 2));// 每端外层数 = 决定块数
-  t = [];                                     // t[m] = 第 m 刀位置，t[0] = 外壳面
-  for (let m = 0; m <= K; m++) t.push(rIn - delta * m / MEGA_ORDER);
+  t = [];                                     // t[m] = 第 m 刀位置，t[0] = 外层边界
+  for (let m = 0; m <= K; m++) t.push(tOuter - delta * m / MEGA_ORDER);
   MEGA_LAYER_DOT = 0.70;                            // 兜底用的余弦阈值（coords 是单位向量）
   // 缓存层结构，供 megaSlabOf 与层判定复用
-  MEGA_RIN = rIn; MEGA_DELTA = delta; MEGA_K = K; MEGA_T = t; MEGA_AXES = axes;
+  MEGA_RIN = tOuter; MEGA_DELTA = delta; MEGA_K = K; MEGA_T = t; MEGA_AXES = axes;
   MEGA_FACE_AXIS = new Array(faces.length).fill(null);
-  axes.forEach((ax, ai) => { MEGA_FACE_AXIS[ax.a] = { ai, sign: 1 }; MEGA_FACE_AXIS[ax.b] = { ai, sign: -1 }; });
+  if (!vertexTurn) axes.forEach((ax, ai) => { MEGA_FACE_AXIS[ax.a] = { ai, sign: 1 }; MEGA_FACE_AXIS[ax.b] = { ai, sign: -1 }; });
+  MEGA_VV = VV; MEGA_FACES = faces;
 
   // 在 12 个外壳面上撒三角网格采样点（每个面 5 个扇形拼满），用 megaSlabOf 反推所属块 → 去重得到全部可见块
   const M = 6 * K + 6;         // 采样密度：随层数加密，保证小块也被采到
@@ -2765,8 +2794,9 @@ function buildMegaminx() {
       if (ak === 1) outer++;
       else if (ak === 0) zero++;
     }
-    // 偶数阶：正中心块 + 大部分轴都在中央、且不是角块的块统一涂灰（五魔方 = zero>=4，通式 axes-2）
-    const isGrey = (MEGA_ORDER % 2 === 0) && (zero >= axes.length - 2 && outer < 3);
+    // 偶数阶：正中心块 + 大部分轴都在中央、且不是角块的块统一涂灰（五魔方 = zero>=4，通式 axes-2）。
+    // 转角型（二十面体）没有这类「中间固定块」，不涂灰。
+    const isGrey = !vertexTurn && (MEGA_ORDER % 2 === 0) && (zero >= axes.length - 2 && outer < 3);
 
     const planes = [];
     for (const f of faces) planes.push({ n: f.n.clone(), d: rIn });
@@ -2834,7 +2864,8 @@ function buildMegaminx() {
   MEGA_ERODE = Math.min(rChar * MEGA_STICKER_GAP, rChar * 0.45);
     megaGeoCache[cacheKey] = {
       faces, VV, adj, prepared, rIn, delta, K, t, axes,
-      MEGA_NORMALS, MEGA_FACE_CENTER, MEGA_RIN, MEGA_DELTA, MEGA_K, MEGA_T, MEGA_AXES, MEGA_FACE_AXIS, MEGA_ERODE, MEGA_ADJ_MIN
+      MEGA_NORMALS, MEGA_FACE_CENTER, MEGA_RIN, MEGA_DELTA, MEGA_K, MEGA_T, MEGA_AXES, MEGA_FACE_AXIS, MEGA_ERODE, MEGA_ADJ_MIN,
+      MEGA_RIN_FACE, MEGA_VV, MEGA_FACES
     };
     for (const k in megaGeoCache) if (k != cacheKey) delete megaGeoCache[k];
   }
@@ -3204,6 +3235,9 @@ function restoreEntryGlobals(e) {
     if (e.MEGA_TURN !== undefined) MEGA_TURN = e.MEGA_TURN;
     if (e.MEGA_FACE_LABEL !== undefined) MEGA_FACE_LABEL = e.MEGA_FACE_LABEL;
     if (e.MEGA_ADJ_MIN !== undefined) MEGA_ADJ_MIN = e.MEGA_ADJ_MIN;
+    if (e.MEGA_RIN_FACE !== undefined) MEGA_RIN_FACE = e.MEGA_RIN_FACE;
+    if (e.MEGA_VV !== undefined) MEGA_VV = e.MEGA_VV;
+    if (e.MEGA_FACES !== undefined) MEGA_FACES = e.MEGA_FACES;
     // 面转向多面体共用 e.MEGA_*，恢复时把阶数写回该模式的记忆变量
     if (MODE === 'octa') OCTA_ORDER = e.MEGA_ORDER; else if (MODE === 'icosa') ICO_ORDER = e.MEGA_ORDER;
   } else if (e.PYRA_VERTS !== undefined) {
@@ -3223,6 +3257,7 @@ function saveEntryObjects(e) {
     e.MEGA_T = MEGA_T; e.MEGA_K = MEGA_K; e.MEGA_RIN = MEGA_RIN; e.MEGA_DELTA = MEGA_DELTA;
     e.MEGA_FACE_CELLS = MEGA_FACE_CELLS; e.MEGA_LAYER_DOT = MEGA_LAYER_DOT;
     e.MEGA_TURN = MEGA_TURN; e.MEGA_FACE_LABEL = MEGA_FACE_LABEL; e.MEGA_ADJ_MIN = MEGA_ADJ_MIN;
+    e.MEGA_RIN_FACE = MEGA_RIN_FACE; e.MEGA_VV = MEGA_VV; e.MEGA_FACES = MEGA_FACES;
     e.megaShell = MEGA_SHELL;
   } else if (MODE === 'pyra') {
     e.PYRA_ORDER = PYRA_ORDER; e.PYRA_VERTS = PYRA_VERTS; e.PYRA_NORMALS = PYRA_NORMALS;
@@ -3411,6 +3446,80 @@ function megaDetermine(nF, drag3D, p) {
     || (len > 1e-6 && (bestScore / len) < 0.85);
   return { nF, cand, bestG, bestScore, axis, center, vPlus, sign, startLayers, valid, layerCoord };
 }
+// 八面体判定：参照金字塔（四面体）的做法 —— 用「拖拽方向」与各候选轴在抓取点处的切向速度
+// （axis × p，投影到抓取面内）比较对齐度，选对齐最高者；sign 取对齐方向；层号取抓取块在该轴的 slab。
+// 与 megaDetermine 的关键差别：五魔方按「相邻面最正交」选轴（对五边形面成立），但三角面会选出与拖拽
+// 几乎垂直的轴（抓取块几乎不动，体验为「转错轴/不动」）；八面体改用「让被抓取块跟随手指」的直接对齐法。
+function octaDetermine(nF, drag3D, p) {
+  const startCubie = dragState.startHit && dragState.startHit.cubie;
+  const fi = dragState.faceIdx;
+  const cand = [];
+  let bestG = fi, bestAbs = -1, bestSigned = 0;
+  // 只允许「抓取块所在外层」对应的轴（抓取块在该轴 slab 非 0）：否则转不动手里这块。
+  const inLayer = (i) => {
+    const fa = MEGA_FACE_AXIS[i];
+    if (!startCubie || !fa) return true;
+    const k = slabsNow(startCubie)[fa.ai];
+    return k === 0 || k * fa.sign > 0;               // 抓取块在该轴中间层(k=0)或该面这一侧的外层
+  };
+  for (let i = 0; i < MEGA_NORMALS.length; i++) {
+    if (i === fi) continue;                         // 排除抓取面自身轴（面内自旋退化，sign 不可定）
+    if (!inLayer(i)) continue;                      // 抓取块不在该轴外层 → 该轴转不到它
+    const a = MEGA_NORMALS[i];
+    const t = new THREE.Vector3().crossVectors(a, p);          // 该轴正转时抓取点的速度
+    t.addScaledVector(nF, -t.dot(nF));                         // 投影到抓取面内
+    if (t.lengthSq() < 1e-12) continue;
+    const s = drag3D.dot(t);
+    cand.push({ i, t: t.clone().normalize(), s });
+    if (Math.abs(s) > bestAbs) { bestAbs = Math.abs(s); bestG = i; bestSigned = s; }
+  }
+  const axis = MEGA_NORMALS[bestG].clone();
+  const sign = bestSigned >= 0 ? 1 : -1;
+  let layerCoord = 1;
+  const fa = MEGA_FACE_AXIS[bestG];
+  if (startCubie && fa) {
+    // 层号 = 抓取块在转轴上的层深（1 = 最外层，0 = 中间层）。k=0 必须保留为 0，
+    // 否则中间层会被写成最外层 → 八面体「中间层永远转不动」（本次修复）。
+    layerCoord = Math.abs(slabsNow(startCubie)[fa.ai]);
+  }
+  const center = MEGA_FACE_CENTER[bestG];
+  const vPlus = new THREE.Vector3().crossVectors(axis, p);     // 抓取点随正转的速度（可视化/日志用）
+  vPlus.addScaledVector(nF, -vPlus.dot(nF));
+  const valid = bestAbs > 0 && drag3D.length() > 1e-6;
+  return { nF, cand, bestG, bestScore: bestAbs, axis, center, vPlus, sign, startLayers: [], valid, layerCoord };
+}
+// 二十面体（转角型）判定：与金字塔同法——在抓取三角面上，转轴 = 拖拽所朝向的那个顶点（顶点轴）。
+// 判据：比较拖拽在面内的方向与「该顶点对边」的方向，最平行者即所拖向的顶点；层号 = 抓取块在该顶点轴上的 slab。
+function vertexTurnDetermine(nF, drag3D, p) {
+  const startCubie = dragState.startHit && dragState.startHit.cubie;
+  const fi = dragState.faceIdx;
+  const verts = MEGA_FACES[fi].vertIdx;              // 三角面的 3 个顶点
+  const dragInFace = drag3D.clone().addScaledVector(nF, -drag3D.dot(nF));
+  const cand = [];
+  let bestVi = verts[0], bestAlign = -1;
+  for (let idx = 0; idx < 3; idx++) {
+    const vi = verts[idx];
+    const va = MEGA_VV[verts[(idx + 1) % 3]], vb = MEGA_VV[verts[(idx + 2) % 3]];
+    const edge = vb.clone().sub(va);                 // 顶点 vi 的对边方向
+    edge.addScaledVector(nF, -edge.dot(nF));         // 投影到面内
+    if (edge.lengthSq() < 1e-12) continue;
+    edge.normalize();
+    const align = Math.abs(dragInFace.dot(edge));
+    cand.push({ i: vi, t: edge, s: align });
+    if (align > bestAlign) { bestAlign = align; bestVi = vi; }
+  }
+  const axis = MEGA_VV[bestVi].clone().normalize();  // 顶点方向即转轴（指向该端）
+  let ai = 0;
+  for (let i = 0; i < MEGA_AXES.length; i++) if (Math.abs(MEGA_AXES[i].u.dot(axis)) > 0.999) { ai = i; break; }
+  const vPlus = new THREE.Vector3().crossVectors(axis, p); // 抓取点随该顶点正转的速度（投影到面内）
+  vPlus.addScaledVector(nF, -vPlus.dot(nF));
+  const sign = drag3D.dot(vPlus) >= 0 ? 1 : -1;
+  let layerCoord = 1;
+  if (startCubie) { const k = slabsNow(startCubie)[ai]; if (k >= 1) layerCoord = k; } // 层深（1 = 最外层）
+  const center = MEGA_FACE_CENTER[fi];
+  const valid = bestAlign > 0 && drag3D.length() > 1e-6;
+  return { nF, cand, bestG: bestVi, bestScore: bestAlign, axis, center, vPlus, sign, startLayers: [], valid, layerCoord };
+}
 // 用圆柱+圆锥网格绘制粗箭头（ArrowHelper 的线是 1px 无法加粗）
 function arrow(dir, origin, len, color, thickness) {
   if (len < 1e-4) return null;
@@ -3543,7 +3652,9 @@ function vizMoveMap(axis, layerCoord, sign) {
 function liveViz(drag3D, p, dx, dy, faceNormal) {
   let det = null;
   if (isFaceTurn() && dragState.faceIdx != null) {
-    det = megaDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p);
+    det = (MODE === 'octa') ? octaDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p)
+        : (MODE === 'icosa') ? vertexTurnDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p)
+        : megaDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p);
     if (VIZ) { renderViz(det, drag3D, p); updateVizPanel(det, drag3D); }
   } else if (MODE === 'pyra' && dragState.faceIdx != null) {
     det = pyraDetermine(PYRA_NORMALS[dragState.faceIdx], drag3D, p);
@@ -3794,6 +3905,12 @@ const FACE_OUT = { '1,0,0': ['L', 'R'], '0,1,0': ['D', 'U'], '0,0,1': ['B', 'F']
 const FACE_WIDE = { '1,0,0': ['l', 'r'], '0,1,0': ['d', 'u'], '0,0,1': ['b', 'f'] };
 const SLICE = { '1,0,0': 'M', '0,1,0': 'E', '0,0,1': 'S' };
 function notationOf(axis, layer, sign) {
+  if (MODE === 'icosa') {
+    // 转角型：轴是顶点，用顶点轴序号作记号（A~F）
+    let bi = 0, bd = -2;
+    for (let i = 0; i < MEGA_AXES.length; i++) { const d = axis.dot(MEGA_AXES[i].u); if (Math.abs(d) > bd) { bd = Math.abs(d); bi = i; } }
+    return 'ABCDEF'[bi] + (sign > 0 ? '' : "'");
+  }
   if (isFaceTurn()) {
     return MEGA_FACE_LABEL[nearestMegaFace(axis)] + (sign > 0 ? '' : "'");
   }
