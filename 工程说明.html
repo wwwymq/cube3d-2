@@ -90,7 +90,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 / 八面体 / 二十面体 · 工程说明</h1>
-  <span class="ver">app-version 2.4.5</span>
+  <span class="ver">app-version 2.4.6</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、五种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -444,6 +444,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">16. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>2.4.6</code></td><td><strong>八面体转角撤销失效修复</strong>：<code>startLayerRotationMesh</code> 的 cube 式负轴规范化（<code>layerCoord</code> 取反）对 slab 层模式是双重翻转——<code>selectMovedMesh</code> 选中对侧端且角度未反向；八面体转角动作表一半表项为负轴端故必现。现负轴规范化仅保留给 cube，非 cube slab 模式交由 <code>selectMovedMesh</code>/<code>moveCode</code> 的轴端符号机制。自检：八面体转角 12/12 随机撤销复原；七种模式/分支打乱→全撤销→复原全通过。</td></tr>
     <tr><td><code>2.4.5</code></td><td><strong>配色再调</strong>：移除近白的浅蓝灰与和黄色构成三兄弟的橄榄/青柠，新增紫罗兰、粉、珊瑚、中青（青色相偏绿、与蓝拉开）。全表面扫描最小相邻色距 166+，二十面体 20 色全用上且目检均可区分。</td></tr>
     <tr><td><code>2.4.4</code></td><td><strong>八面体/二十面体配色重做</strong>：旧调色板含多组近似色（双黄、浅蓝近白、蓝近青等）。新 20 色全部高饱和、明度错开、不含浅淡色；<code>computePolyFaceColors</code> 改为「贪心 + 交换爬山」两遍上色——贪心选未用色中与相邻面色距最大者，爬山反复交换两面颜色最大化整体最小相邻色距（八面体 368 / 二十面体 178，20 面一色一用）。</td></tr>
     <tr><td><code>2.4.3</code></td><td><strong>二十面体转面 b 端层方向修正</strong>：<code>icosaMidDetermine</code> 的 sign 改为按最终轴方向重算（k&lt;0 时轴已反向指向 b 端，沿用候选阶段符号会使该半边层旋转方向整体反向）。自检：全表面扫描 1080/1080 方向正确（含 180 个 b 端案例）、抓取块全命中，打乱↔逆序复原，转角分支方向 60/60 无回归。</td></tr>

@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.4.5" name="app-version">
+<meta content="2.4.6" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -2127,8 +2127,14 @@ function meshPaintFromMatrix(M) {
 function startLayerRotationMesh(axis, layerCoord, sign, record = true) {
   if (isRotating) { dbg('skip, isRotating'); return; }
   isRotating = true;
-  const an = axisKey(axis);
-  if (an === '-1,0,0' || an === '0,-1,0' || an === '0,0,-1') { axis = axis.clone().negate(); sign = -sign; layerCoord = -layerCoord; }
+  if (MODE === 'cube') {
+    // cube 的层坐标是「对称坐标」，动画轴须为正：负轴时轴/符号/层坐标一起取反。
+    const an = axisKey(axis);
+    if (an === '-1,0,0' || an === '0,-1,0' || an === '0,0,-1') { axis = axis.clone().negate(); sign = -sign; layerCoord = -layerCoord; }
+  }
+  // 非 cube（slab 层）：selectMovedMesh / moveCode 都按「轴端符号」正确处理负轴，
+  // 绝不能再负化 layerCoord——否则 sign·m 双重翻转选到对侧端、且角度失去反向
+  // （八面体转角表项一半是负轴端 → 撤销必现失效，v2.4.5 修复）。
   if (record) {
     if (moveCount === 0) resetRun();
     startRun();
@@ -4193,7 +4199,8 @@ function recordScrambleMove(axis, layer, sign) {
 // code = axisLayerIndex * 2 + (sign>0 ? 0 : 1)。save/restore 两边表一致 → 完全无损、零解析、体积小。
 let MOVE_TABLE = null, MOVE_TABLE_KEY = '';
 function moveTable() {
-  const key = MODE + ':' + orderOf();
+  // 键必须含分支：八面体转面（4 轴）/转角（3 轴）轴数不同，切换后若复用旧表，编解码会错位 → 撤销失效
+  const key = MODE + ':' + orderOf() + (isFaceTurn() ? ':' + (isVertexTurn() ? 'V' : 'F') : '');
   if (MOVE_TABLE && MOVE_TABLE_KEY === key) return MOVE_TABLE;
   const axes = MODE === 'cube' ? null : (isFaceTurn() ? MEGA_AXES : PYRA_AXES);
   const axisVecs = MODE === 'cube'
