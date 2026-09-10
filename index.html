@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.1.2" name="app-version">
+<meta content="2.2.0" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -236,6 +236,13 @@
         <button class="mode-btn" data-scheme="twelve">12 色</button>
       </div>
       <span class="order-unit">配色</span>
+    </div>
+    <div class="scheme-row hidden" id="octaTurnRow">
+      <div class="mode-switch" id="octaTurnSwitch">
+        <button class="mode-btn active" data-turn="face">转面</button>
+        <button class="mode-btn" data-turn="vertex">转角</button>
+      </div>
+      <span class="order-unit">类型</span>
     </div>
   </div>
   <div class="hint">左键/单指在魔方表面拖动转动某一层 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放 · 按 V 开启判定可视化(VIZ，默认关)</div>
@@ -1521,6 +1528,12 @@ let MODE = 'cube'; // 'cube' 立方体 | 'mega' 五魔方 | 'pyra' 金字塔 | '
 // 三者只是「面的边数 / 面数 / 单步转角 / 几何生成」不同，逻辑完全同构。
 function isFaceTurn() { return MODE === 'mega' || MODE === 'octa' || MODE === 'icosa'; }
 function faceTurnKind() { return MODE === 'octa' ? 'octa' : MODE === 'icosa' ? 'icosa' : 'mega'; }
+// 八面体有两种玩法分支：'face' 转面型（轴在面心）/ 'vertex' 转角型（轴在顶点）。二十面体恒为转角型。
+let OCTA_TURN = 'face';
+(function loadOctaTurn() { try { const v = localStorage.getItem('cube_octa_turn'); if (v === 'face' || v === 'vertex') OCTA_TURN = v; } catch (e) {} })();
+function saveOctaTurn() { try { localStorage.setItem('cube_octa_turn', OCTA_TURN); } catch (e) {} }
+// 当前是否「转角型」（轴在顶点）：二十面体恒为转角；八面体看 OCTA_TURN 分支。
+function isVertexTurn() { return MODE === 'icosa' || (MODE === 'octa' && OCTA_TURN === 'vertex'); }
 // 面转向三大模式共用 MEGA_ORDER 作为「当前活动阶数」（几何层结构依赖它）；
 // OCTA_ORDER / ICO_ORDER 仅作为各自模式的阶数记忆，进入该模式时同步进 MEGA_ORDER。
 let OCTA_ORDER = 3, ICO_ORDER = 3;
@@ -1598,7 +1611,8 @@ const megaGeoCache = Object.create(null); // 按阶数缓存五魔方几何（�
 // 三个几何生成器都把顶点归一到「外接球半径 √3」，与 makeDodecahedron 同尺度 → MEGA_SCALE 可共用。
 const FT_CFG = {
   mega:  { sides: 5, turn: Math.PI * 2 / 5, minOrder: 2, maxOrder: 10 },
-  octa:  { sides: 3, turn: Math.PI * 2 / 3, minOrder: 2, maxOrder: 10 },
+  // 八面体两分支：转面型 120°（4 面心轴）/ 转角型 90°（3 顶点轴，每个顶点 4 个三角面 → 4 重对称）。
+  octa:  { sides: 3, turn: Math.PI * 2 / 3, turnVertex: Math.PI / 2, minOrder: 2, maxOrder: 10 },
   // 二十面体采用「转角」型（顶点轴，6 根）：每个顶点 5 个三角面 → 单步 72°（与五魔方对偶）。
   icosa: { sides: 3, turn: Math.PI * 2 / 5, minOrder: 2, maxOrder: 10 },
 };
@@ -1791,7 +1805,7 @@ function buildMeshMega(order) {
   //   - 二十面体（转角型）：面心块不在任何顶点尖内 → 固定；
   //   - 八面体（转面型）：相邻面心落在本面轴的外层 → 面心块会随相邻层转动，是可动块，
   //     必须可抓取。否则点在面中心那一大块会被判为空白 → 误触发「转视角」。
-  const centerFixed = faceTurnKind() !== 'octa';
+  const centerFixed = (faceTurnKind() !== 'octa') || isVertexTurn();
   const megaCenterCells = new Set();
   if (centerFixed) {
     const byFace = new Map();
@@ -1825,7 +1839,11 @@ function buildMeshMega(order) {
       const pts = eroded.map(p => p.clone().sub(fc).addScaledVector(n, 0.003));
       const sMesh = _meshStickerMesh(pts, col);
       sMesh.position.copy(fc);
-      const isCenter = megaCenterCells.has(s);   // 面心格：仅显示，不参与层选择
+      const slabs0 = megaSlabOf(fc);
+      // 面心格：仅对「固定中心」标记（不参与层选择、点它拖拽视角）。
+      //  - 五魔方：恒标记（面心块互不移动，是固定中心）；
+      //  - 八面体转面 / 转角型：仅当该格 slab 全 0（真正不可动）才标记，否则它只是普通可动块。
+      const isCenter = megaCenterCells.has(s) && (faceTurnKind() === 'mega' || slabs0.every(k => k === 0));
       if (!isCenter) {
         // 满格黑色底衬(整 cell，含缝隙)：位于彩色贴纸之后(沿法线略低)，参与选择判定，
         // 缝隙处由底衬承接 -> 点击黑缝也能转到该层，同时保留真实黑缝外观。
@@ -1837,7 +1855,7 @@ function buildMeshMega(order) {
         isCenter: isCenter,   // 面心格：不参与层选择(点它拖拽视角)，但仍随所在层一起转
         initialCenter: fc.clone(), localNormal: n.clone(), localCenter: fc.clone(),
         color: col, solvedColor: col, normal: n.clone(),
-        initialSlabs: megaSlabOf(fc).slice(),
+        initialSlabs: slabs0.slice(),
       };
       meshGroup.add(sMesh);
       meshStickers.push(sMesh);
@@ -2609,8 +2627,10 @@ function erodePolygon(pts, n, d) {
 function buildMegaminx() {
   const kind = faceTurnKind();                 // 当前面转向多面体：mega / octa / icosa
   const cfg = FT_CFG[kind];
-  MEGA_TURN = cfg.turn;                        // 单步转角（五魔方 72°；八面体/二十面体 120°）
-  const cacheKey = kind + ':' + MEGA_ORDER;    // 几何缓存按「多面体 + 阶数」区分
+  const vertexTurn = isVertexTurn();           // 转角型：轴在顶点（二十面体恒为转角；八面体可选）
+  MEGA_TURN = vertexTurn ? (cfg.turnVertex || cfg.turn) : cfg.turn; // 单步转角（按轴类型）
+  // 几何缓存按「多面体 + 转面/转角分支 + 阶数」区分（两者轴/切法/块数不同）
+  const cacheKey = kind + (vertexTurn ? ':V' : ':F') + ':' + MEGA_ORDER;
   let faces, VV, adj, prepared, rIn, delta, K, t, axes;
   const _mg = megaGeoCache[cacheKey];
   if (_mg) {
@@ -2636,9 +2656,8 @@ function buildMegaminx() {
 
 
   // 转轴：
-  //  - 面转向（五魔方/八面体）：面法线两两反向配对（五魔 6 轴 / 八面体 4 轴），u = 面心方向；
-  //  - 转角（二十面体）：12 个顶点两两对跖配对（6 根顶点轴），u = 顶点方向。
-  const vertexTurn = kind === 'icosa';
+  //  - 面转向（五魔方 / 八面体转面分支）：面法线两两反向配对，u = 面心方向；
+  //  - 转角（二十面体 / 八面体转角分支）：顶点两两对跖配对，u = 顶点方向。
   axes = [];
   const paired = new Set();
   if (vertexTurn) {
@@ -2691,7 +2710,11 @@ function buildMegaminx() {
     delta = axisDelta(0);                       // 几何对称，取一根即可
     tOuter = rIn;
   }
-  const K = Math.max(1, Math.floor(MEGA_ORDER / 2));// 每端外层数 = 决定块数
+  // 每端切刀数：
+  //  - 面转向：K = floor(N/2)（与五魔方一致，中央留一大块）。
+  //  - 转角型：K = N-1。顶点切平面投影到面上恰好是「平行于对边」的线，按 1/N 等分切 N-1 刀，
+  //    每个三角面才是完整的 N×N 三角网格；若照搬 floor(N/2)，网格只切一半、面心附近会挤出细长碎片。
+  const K = vertexTurn ? Math.max(1, MEGA_ORDER - 1) : Math.max(1, Math.floor(MEGA_ORDER / 2));
   t = [];                                     // t[m] = 第 m 刀位置，t[0] = 外层边界
   for (let m = 0; m <= K; m++) t.push(tOuter - delta * m / MEGA_ORDER);
   MEGA_LAYER_DOT = 0.70;                            // 兜底用的余弦阈值（coords 是单位向量）
@@ -3176,7 +3199,7 @@ let lastBuildWasCached = false; // 本次 buildPuzzle 是否命中缓存（供 s
 
 function puzzleSig() {
   if (MODE === 'mega') return 'mega:' + MEGA_ORDER + ':' + MEGA_SCHEME_NAME;
-  if (MODE === 'octa') return 'octa:' + OCTA_ORDER;
+  if (MODE === 'octa') return 'octa:' + OCTA_ORDER + ':' + OCTA_TURN;
   if (MODE === 'icosa') return 'icosa:' + ICO_ORDER;
   if (MODE === 'pyra') return 'pyra:' + PYRA_ORDER;
   return 'cube:' + ORDER;
@@ -3500,8 +3523,21 @@ function vertexTurnDetermine(nF, drag3D, p) {
   const fi = dragState.faceIdx;
   const verts = MEGA_FACES[fi].vertIdx;              // 三角面的 3 个顶点
   const dragInFace = drag3D.clone().addScaledVector(nF, -drag3D.dot(nF));
+  const axisIdxOf = (v) => {
+    const u = MEGA_VV[v].clone().normalize();
+    for (let i = 0; i < MEGA_AXES.length; i++) if (Math.abs(MEGA_AXES[i].u.dot(u)) > 0.999) return i;
+    return -1;
+  };
+  const grabSlabs = startCubie ? slabsNow(startCubie) : null;
   const cand = [];
-  let bestVi = verts[0], bestAlign = -1;
+  let bestVi = -1, bestAlign = -1;
+  const consider = (vi, edge, align, checkLayer) => {
+    const ai = axisIdxOf(vi);
+    // 只允许「抓取块在该顶点轴上有层(slab>=1)」的候选，否则转不到手里这块
+    if (checkLayer && startCubie && ai >= 0 && grabSlabs[ai] === 0) return;
+    cand.push({ i: vi, t: edge, s: align });
+    if (align > bestAlign) { bestAlign = align; bestVi = vi; }
+  };
   for (let idx = 0; idx < 3; idx++) {
     const vi = verts[idx];
     const va = MEGA_VV[verts[(idx + 1) % 3]], vb = MEGA_VV[verts[(idx + 2) % 3]];
@@ -3510,9 +3546,21 @@ function vertexTurnDetermine(nF, drag3D, p) {
     if (edge.lengthSq() < 1e-12) continue;
     edge.normalize();
     const align = Math.abs(dragInFace.dot(edge));
-    cand.push({ i: vi, t: edge, s: align });
-    if (align > bestAlign) { bestAlign = align; bestVi = vi; }
+    consider(vi, edge, align, true);
   }
+  if (bestVi < 0) {                                  // 兜底：三个顶点都转不到时，退回不过滤
+    cand.length = 0;
+    for (let idx = 0; idx < 3; idx++) {
+      const vi = verts[idx];
+      const va = MEGA_VV[verts[(idx + 1) % 3]], vb = MEGA_VV[verts[(idx + 2) % 3]];
+      const edge = vb.clone().sub(va);
+      edge.addScaledVector(nF, -edge.dot(nF));
+      if (edge.lengthSq() < 1e-12) continue;
+      edge.normalize();
+      consider(vi, edge, Math.abs(dragInFace.dot(edge)), false);
+    }
+  }
+  if (bestVi < 0) bestVi = verts[0];
   const axis = MEGA_VV[bestVi].clone().normalize();  // 顶点方向即转轴（指向该端）
   let ai = 0;
   for (let i = 0; i < MEGA_AXES.length; i++) if (Math.abs(MEGA_AXES[i].u.dot(axis)) > 0.999) { ai = i; break; }
@@ -3657,8 +3705,8 @@ function vizMoveMap(axis, layerCoord, sign) {
 function liveViz(drag3D, p, dx, dy, faceNormal) {
   let det = null;
   if (isFaceTurn() && dragState.faceIdx != null) {
-    det = (MODE === 'octa') ? octaDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p)
-        : (MODE === 'icosa') ? vertexTurnDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p)
+    det = isVertexTurn() ? vertexTurnDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p)
+        : (MODE === 'octa') ? octaDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p)
         : megaDetermine(MEGA_NORMALS[dragState.faceIdx], drag3D, p);
     if (VIZ) { renderViz(det, drag3D, p); updateVizPanel(det, drag3D); }
   } else if (MODE === 'pyra' && dragState.faceIdx != null) {
@@ -3910,7 +3958,7 @@ const FACE_OUT = { '1,0,0': ['L', 'R'], '0,1,0': ['D', 'U'], '0,0,1': ['B', 'F']
 const FACE_WIDE = { '1,0,0': ['l', 'r'], '0,1,0': ['d', 'u'], '0,0,1': ['b', 'f'] };
 const SLICE = { '1,0,0': 'M', '0,1,0': 'E', '0,0,1': 'S' };
 function notationOf(axis, layer, sign) {
-  if (MODE === 'icosa') {
+  if (isVertexTurn()) {
     // 转角型：轴是顶点，用顶点轴序号作记号（A~F）
     let bi = 0, bd = -2;
     for (let i = 0; i < MEGA_AXES.length; i++) { const d = axis.dot(MEGA_AXES[i].u); if (Math.abs(d) > bd) { bd = Math.abs(d); bi = i; } }
@@ -4527,6 +4575,9 @@ function updateModeUI() {
   if (orderRow) orderRow.classList.remove('hidden');   // 立方体与五魔方都支持阶数切换
   const schemeRow = document.querySelector('.topbar .scheme-row');
   if (schemeRow) schemeRow.classList.toggle('hidden', MODE !== 'mega'); // 配色切换仅五魔方
+  const octaTurnRow = document.getElementById('octaTurnRow');
+  if (octaTurnRow) octaTurnRow.classList.toggle('hidden', MODE !== 'octa'); // 八面体分支选择器
+  document.querySelectorAll('#octaTurnSwitch .mode-btn').forEach(b => b.classList.toggle('active', b.dataset.turn === OCTA_TURN));
   const orderInput = document.getElementById('orderVal');
   if (orderInput) {
     if (MODE === 'pyra') { orderInput.min = '3'; orderInput.max = '20'; }
@@ -4540,7 +4591,9 @@ function updateModeUI() {
   sbtns.forEach(b => b.classList.toggle('active', b.dataset.scheme === MEGA_SCHEME_NAME));
   const hint = document.querySelector('.topbar .hint');
   if (hint) {
-    hint.textContent = isFaceTurn()
+    hint.textContent = isVertexTurn()
+      ? '单指在面上朝某个顶点方向拖动，转动该顶点尖 · 空白处/双指拖动旋转视角 · 滚轮/双指缩放'
+      : isFaceTurn()
       ? '单指在面上朝某相邻面方向拖动，转动该相邻面 · 空白处/双指拖动旋转视角 · 滚轮/双指缩放'
       : '左键/单指在魔方表面拖动转动某一层 · 左键/单指在空白处或双指拖动旋转视角 · 滚轮/双指缩放';
   }

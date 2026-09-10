@@ -90,7 +90,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 / 八面体 / 二十面体 · 工程说明</h1>
-  <span class="ver">app-version 2.1.2</span>
+  <span class="ver">app-version 2.2.0</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、五种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -192,9 +192,9 @@
 
   <h3 id="model-poly">6.4 八面体 / 二十面体（转面 / 转角多面体）</h3>
   <ul>
-    <li>两者都存在「<strong>转面型</strong>（轴在面心）/ <strong>转角型</strong>（轴在顶点）」两种玩法。本应用：八面体取<strong>转面型</strong>（8 面 → 4 根面心轴，单步 120°）；二十面体取<strong>转角型</strong>（12 顶点 → 6 根顶点轴，单步 72°，与五魔方对偶，Dogic / Impossiball 风格）。</li>
+    <li>两者都存在「<strong>转面型</strong>（轴在面心）/ <strong>转角型</strong>（轴在顶点）」两种玩法。<strong>八面体两分支均实现</strong>，由顶栏「类型」选择器切换（<code>OCTA_TURN</code>，持久化键 <code>cube_octa_turn</code>；切换作废该模式缓存并重置进度）：转面 = 4 根面心轴、120°；转角 = 3 根顶点轴、90°（每个顶点 4 个三角面 → 4 重对称）。<strong>二十面体恒为转角型</strong>（12 顶点 → 6 根顶点轴，单步 72°，与五魔方对偶，Dogic / Impossiball 风格）。</li>
     <li>顶点几何由 <code>makeOctahedron()</code> / <code>makeIcosahedron()</code> 生成，返回与 <code>makeDodecahedron()</code> 同构的 <code>{VV, adj, faces}</code>：面 = 三个「两两相邻」顶点构成的三角。顶点归一到外接球半径 √3。<code>buildMegaminx()</code> 泛化为按 <code>FT_CFG[faceTurnKind()]</code>（面边数 <code>sides</code>、单步转角 <code>turn</code>）与轴类型（面心 / 顶点）构建；几何缓存键为 <code>多面体:阶数</code>。</li>
-    <li><strong>层切边界</strong>：沿每根轴按 <code>delta/N</code> 从外层边界 <code>tOuter</code> 向内切 <code>K=floor(N/2)</code> 刀。转面型 <code>tOuter = rIn</code>（外壳面）、<code>delta = rIn − 棱上邻顶点在轴上的投影</code>；转角型 <code>tOuter = R</code>（顶点平面）、<code>delta = R − 相邻顶点在顶点轴上的投影</code>。<code>MEGA_RIN</code> 存 <code>tOuter</code>（供 <code>megaSlabOf</code>），<code>MEGA_RIN_FACE</code> 存面心距离（供外壳）。</li>
+    <li><strong>层切边界与刀数</strong>：沿每根轴按 <code>delta/N</code> 从外层边界 <code>tOuter</code> 向内切 <code>K</code> 刀。转面型 <code>tOuter = rIn</code>（外壳面）、<code>delta = rIn − 棱上邻顶点在轴上的投影</code>、<code>K = floor(N/2)</code>（与五魔方一致，中央留一大块）；转角型 <code>tOuter = R</code>（顶点平面）、<code>delta = R − 相邻顶点在顶点轴上的投影</code>、<strong><code>K = N−1</code></strong>——顶点切平面投影到面上恰为「平行于对边」的线，按 1/N 等分切 N−1 刀，每个三角面才是完整的 N×N 三角网格（每面格数 = N²）；若照搬 <code>floor(N/2)</code>，网格只切一半、面心附近会挤出细长碎片（v2.2.0 修正）。<code>MEGA_RIN</code> 存 <code>tOuter</code>（供 <code>megaSlabOf</code>），<code>MEGA_RIN_FACE</code> 存面心距离（供外壳）。</li>
     <li><strong>判定</strong>：<code>octaDetermine</code>（转面型，参照金字塔）用拖拽方向与各轴切向速度 <code>axis×p</code> 对齐选轴，候选轴限定在「抓取块所在外层 / 中间层」，层号取抓取块 slab（<strong>含 0 = 中间层</strong>，修复中间层不可转）；<code>vertexTurnDetermine</code>（转角型）在三角面上取抓取所朝向的顶点为轴（比较拖拽与各顶点对边方向），层号取抓取块在该顶点轴的 slab。</li>
     <li>面心格 <code>isCenter</code> 仅对「面心为固定块」的模式（五魔方：相邻面心互不移动；二十面体转角型：面心不在任何顶点尖内）标记，将其排除在层选择外（点它拖拽视角）；<strong>八面体面心块会随相邻层转动、是可动块，故不标记</strong>，否则点在面中心会被判为空白 → 误转视角。</li>
     <li>相邻面阈值 <code>MEGA_ADJ_MIN</code> 仍按几何推出（供 <code>megaDetermine</code> 用）；转角型不涂灰（偶数阶无「中间固定块」）。</li>
@@ -444,6 +444,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">16. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>2.2.0</code></td><td><strong>八面体新增「转面 / 转角」分支选择器 + 修正转角型层划分</strong>。八面体顶栏新增「类型」切换（<code>OCTA_TURN</code>，持久化 <code>cube_octa_turn</code>）：转面 = 4 面心轴 120°（原实现）；转角 = 3 顶点轴 <strong>90°</strong>（每顶点 4 个三角面），判定复用 <code>vertexTurnDetermine</code>。修正转角型层划分：刀数从 <code>floor(N/2)</code> 改为 <code>N−1</code>（沿「顶点 → 相邻顶点平面」1/N 等分，切面投影恰为平行于对边的线），每个三角面成为完整 N×N 网格（每面格数 = N²），消除面心附近的细长碎片；几何缓存键加入分支（<code>多面体:F/V:阶数</code>）。<code>isCenter</code> 改为更稳健规则：五魔方恒标记，其余模式仅 slab 全 0 的格才标记。</td></tr>
     <tr><td><code>2.1.2</code></td><td><strong>修复八面体「点面中心被判为转视角」</strong>：面心块此前被当作固定中心（<code>isCenter</code>）排除在层选择外，点面中心会落空成转视角；但转面型八面体的面心块随相邻层转动、是可动块。现仅对「面心为固定块」的模式（五魔方 / 二十面体）标记 <code>isCenter</code>，八面体面心可正常抓取并转动（自检 576/576 抓取块进入所选层）。</td></tr>
     <tr><td><code>2.1.1</code></td><td><strong>修正八面体旋转判定 + 中间层可转；二十面体改为转角型</strong>。八面体（转面型）改用金字塔式判定：按拖拽方向与各轴切向速度 <code>axis×p</code> 对齐选轴，候选轴限定在抓取块所在外层/中间层，层号取抓取块 slab（含 <code>0</code> = 中间层）——修复此前层号被写成 1 导致中间层永远转不动。二十面体改采经典的转角型（Dogic/Impossiball）：12 顶点对跖配对成 6 根顶点轴、单步 72°，切割为「每面中心块 + 3 顶点尖」的对称结构（3 阶每面 4 格 / 80 贴纸），判定同金字塔（拖向哪个顶点就转哪个顶点）；转角型不再涂灰。选层/朝向群/动作表/存档与转面型共用；阶数 2–10。</td></tr>
     <tr><td><code>2.1.0</code></td><td><strong>新增「八面体」「二十面体」两种正多面体模式</strong>（阶数 2–10）。八面体为转面型（8 面 → 4 面心轴，120°）；二十面体为转角型（12 顶点 → 6 顶点轴，72°）。复用五魔方分层引擎：新增 <code>makeOctahedron()/makeIcosahedron()</code>（面 = 两两相邻顶点三元组，顶点归一到外接球半径 √3），<code>buildMegaminx()</code> 按 <code>FT_CFG</code>（面边数/转角）与轴类型泛化；<code>isFaceTurn()</code> 统一 mega/octa/icosa 的选层、朝向群、面标签、动作表与存档分支。复原判定、颜色矩阵存档/恢复、撤销、打乱、灵敏度、自适应视角全部适用（详见 README）。</td></tr>
