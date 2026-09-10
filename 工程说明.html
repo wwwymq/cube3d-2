@@ -90,7 +90,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 / 八面体 / 二十面体 · 工程说明</h1>
-  <span class="ver">app-version 2.4.4</span>
+  <span class="ver">app-version 2.4.5</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、五种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -444,6 +444,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">16. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>2.4.5</code></td><td><strong>配色再调</strong>：移除近白的浅蓝灰与和黄色构成三兄弟的橄榄/青柠，新增紫罗兰、粉、珊瑚、中青（青色相偏绿、与蓝拉开）。全表面扫描最小相邻色距 166+，二十面体 20 色全用上且目检均可区分。</td></tr>
     <tr><td><code>2.4.4</code></td><td><strong>八面体/二十面体配色重做</strong>：旧调色板含多组近似色（双黄、浅蓝近白、蓝近青等）。新 20 色全部高饱和、明度错开、不含浅淡色；<code>computePolyFaceColors</code> 改为「贪心 + 交换爬山」两遍上色——贪心选未用色中与相邻面色距最大者，爬山反复交换两面颜色最大化整体最小相邻色距（八面体 368 / 二十面体 178，20 面一色一用）。</td></tr>
     <tr><td><code>2.4.3</code></td><td><strong>二十面体转面 b 端层方向修正</strong>：<code>icosaMidDetermine</code> 的 sign 改为按最终轴方向重算（k&lt;0 时轴已反向指向 b 端，沿用候选阶段符号会使该半边层旋转方向整体反向）。自检：全表面扫描 1080/1080 方向正确（含 180 个 b 端案例）、抓取块全命中，打乱↔逆序复原，转角分支方向 60/60 无回归。</td></tr>
     <tr><td><code>2.4.2</code></td><td><strong>二十面体转面收敛：五棱锥帽固定，仅中带层可转</strong>。新增 <code>icosaMidDetermine</code>（帽区整体固定，抓取块在其 3 个面顶点轴上均为无层；候选轴 = 有层的顶点轴，「跟随手指」选轴，层号 = |slab|，k&lt;0 轴反向指 b 端）；<code>megaSlabOf</code> 超出 T[0] 记 <code>null</code>（无层：不生成动作、判定跳过；对其余分支 T[0] 为实体极值平面、行为不变）。自检：帽区 0 次非法转动，判定 540/540 全对，动作表 36 条（6 轴×3 层×2 向，含中央层），打乱↔逆序复原；转角分支与五魔方 / 八面体 / 金字塔 / 立方体无回归。</td></tr>
