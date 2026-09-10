@@ -383,6 +383,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="ai">12. App Inventor 集成</h2>
   <p>App Inventor <strong>WebViewer</strong> 以 <code>file://</code> 打开资源内 <code>index.html</code> 时，部分 Android WebView 禁用/清空 <code>localStorage</code>。本应用检测到 <code>window.AppInventor</code> 即改用 <code>WebViewString</code> 桥接，真正持久化由 App 侧 <strong>TinyDB</strong> 完成。</p>
   <p>App 端三件事：① 把 <code>index.html</code> 放进 Assets；② <code>Screen1.Initialize</code> 先从 TinyDB 读出喂给 <code>WebViewString</code>，再把 <code>HomeUrl</code> 设为完整路径 <code>file:///android_asset/index.html</code>；③ <code>WebViewStringChange</code> 中把新值写回 TinyDB（不必再回头 <code>set WebViewString</code>）。同一份 <code>index.html</code> 在普通浏览器仍走 <code>localStorage</code>。</p>
+  <p><strong>分支随存档走（v2.4.6）</strong>：八面体/二十面体的转面/转角分支原本依赖 localStorage 键（<code>cube_octa_turn</code>/<code>cube_ico_turn</code>），但桥接下 localStorage 不可靠 → 分支丢失会导致恢复落到错误分支（历史动作码解码错位、矩阵槽位错贴）。现 <code>buildModeState</code> 内嵌 <code>br</code> 字段（<strong>必须写 <code>null</code> 而非 <code>undefined</code></strong>——<code>undefined</code> 会被 <code>JSON.stringify</code> 静默丢弃）；<code>applyModeState</code> 恢复时若分支与存档不符，先 <code>setTurnBranch</code> + <code>clearPuzzleCacheForMode</code> + <code>buildPuzzle</code> 重建，再贴颜色矩阵并 <code>updateModeUI()</code>。已用 Playwright 注入 <code>window.AppInventor</code> shim 做完整回环测试（保存→重载→恢复→撤销复原）。</p>
 
   <!-- ============ 13 ============ -->
   <h2 class="sec" id="ref">13. 函数 / 常量速查</h2>
