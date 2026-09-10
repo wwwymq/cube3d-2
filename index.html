@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.4.2" name="app-version">
+<meta content="2.4.3" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -3669,11 +3669,13 @@ function icosaMidDetermine(nF, drag3D, p) {
   const k = (startCubie && sl) ? sl[bestAi] : 1;
   const axis = MEGA_AXES[bestAi].u.clone();
   if (k !== null && k < 0) axis.negate();          // 轴指向抓取块所在端
-  const sign = bestSigned >= 0 ? 1 : -1;
-  const layerCoord = (k === null) ? 1 : Math.abs(k);
-  const center = MEGA_FACE_CENTER[fi];
+  // sign 必须按「最终轴方向」重算：k<0 时轴已反向，若沿用候选阶段的符号（按 +u 算），
+  // b 端层的旋转方向会整体反掉。
   const vPlus = new THREE.Vector3().crossVectors(axis, p);
   vPlus.addScaledVector(nF, -vPlus.dot(nF));
+  const sign = drag3D.dot(vPlus) >= 0 ? 1 : -1;
+  const layerCoord = (k === null) ? 1 : Math.abs(k);
+  const center = MEGA_FACE_CENTER[fi];
   const valid = bestAbs > 0 && drag3D.length() > 1e-6;
   return { nF, cand, bestG: bestAi, bestScore: bestAbs, axis, center, vPlus, sign, startLayers: [], valid, layerCoord };
 }
