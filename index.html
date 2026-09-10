@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.2.2" name="app-version">
+<meta content="2.3.0" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -237,8 +237,8 @@
       </div>
       <span class="order-unit">配色</span>
     </div>
-    <div class="scheme-row hidden" id="octaTurnRow">
-      <div class="mode-switch" id="octaTurnSwitch">
+    <div class="scheme-row hidden" id="polyTurnRow">
+      <div class="mode-switch" id="polyTurnSwitch">
         <button class="mode-btn active" data-turn="face">转面</button>
         <button class="mode-btn" data-turn="vertex">转角</button>
       </div>
@@ -1528,12 +1528,22 @@ let MODE = 'cube'; // 'cube' 立方体 | 'mega' 五魔方 | 'pyra' 金字塔 | '
 // 三者只是「面的边数 / 面数 / 单步转角 / 几何生成」不同，逻辑完全同构。
 function isFaceTurn() { return MODE === 'mega' || MODE === 'octa' || MODE === 'icosa'; }
 function faceTurnKind() { return MODE === 'octa' ? 'octa' : MODE === 'icosa' ? 'icosa' : 'mega'; }
-// 八面体有两种玩法分支：'face' 转面型（轴在面心）/ 'vertex' 转角型（轴在顶点）。二十面体恒为转角型。
-let OCTA_TURN = 'face';
-(function loadOctaTurn() { try { const v = localStorage.getItem('cube_octa_turn'); if (v === 'face' || v === 'vertex') OCTA_TURN = v; } catch (e) {} })();
-function saveOctaTurn() { try { localStorage.setItem('cube_octa_turn', OCTA_TURN); } catch (e) {} }
-// 当前是否「转角型」（轴在顶点）：二十面体恒为转角；八面体看 OCTA_TURN 分支。
-function isVertexTurn() { return MODE === 'icosa' || (MODE === 'octa' && OCTA_TURN === 'vertex'); }
+// 八面体 / 二十面体都有「转面（轴在面心）/ 转角（轴在顶点）」两种分支，各自记忆并持久化。
+let OCTA_TURN = 'face', ICO_TURN = 'vertex';
+(function loadTurnBranch() { try {
+  const o = localStorage.getItem('cube_octa_turn'); if (o === 'face' || o === 'vertex') OCTA_TURN = o;
+  const i = localStorage.getItem('cube_ico_turn'); if (i === 'face' || i === 'vertex') ICO_TURN = i;
+} catch (e) {} })();
+function saveTurnBranch() { try {
+  localStorage.setItem('cube_octa_turn', OCTA_TURN);
+  localStorage.setItem('cube_ico_turn', ICO_TURN);
+} catch (e) {} }
+// 当前模式是否「转角型」（轴在顶点）：八面体/二十面体看各自分支，其余恒为转面。
+function isVertexTurn() {
+  return MODE === 'icosa' ? ICO_TURN === 'vertex' : MODE === 'octa' ? OCTA_TURN === 'vertex' : false;
+}
+function turnBranchOf() { return MODE === 'icosa' ? ICO_TURN : OCTA_TURN; }
+function setTurnBranch(v) { if (MODE === 'icosa') ICO_TURN = v; else OCTA_TURN = v; saveTurnBranch(); }
 // 面转向三大模式共用 MEGA_ORDER 作为「当前活动阶数」（几何层结构依赖它）；
 // OCTA_ORDER / ICO_ORDER 仅作为各自模式的阶数记忆，进入该模式时同步进 MEGA_ORDER。
 let OCTA_ORDER = 3, ICO_ORDER = 3;
@@ -1613,8 +1623,9 @@ const FT_CFG = {
   mega:  { sides: 5, turn: Math.PI * 2 / 5, minOrder: 2, maxOrder: 10 },
   // 八面体两分支：转面型 120°（4 面心轴）/ 转角型 90°（3 顶点轴，每个顶点 4 个三角面 → 4 重对称）。
   octa:  { sides: 3, turn: Math.PI * 2 / 3, turnVertex: Math.PI / 2, minOrder: 2, maxOrder: 10 },
-  // 二十面体采用「转角」型（顶点轴，6 根）：每个顶点 5 个三角面 → 单步 72°（与五魔方对偶）。
-  icosa: { sides: 3, turn: Math.PI * 2 / 5, minOrder: 2, maxOrder: 10 },
+  // 二十面体两分支：转面型 120°（10 面心轴；切深取与五魔方同比例 0.764·rIn，几何推导值过深会切出细屑块）
+  // / 转角型 72°（6 顶点轴，每个顶点 5 个三角面 → 5 重对称，与五魔方对偶）。
+  icosa: { sides: 3, turn: Math.PI * 2 / 3, turnVertex: Math.PI * 2 / 5, minOrder: 2, maxOrder: 10, deltaRatio: 0.764 },
 };
 // 八面体 / 二十面体配色：面数多、无公认标准配色，取一组明视色按黄金角轮转，尽量让相邻面不同色。
 const POLY_PALETTE = [
@@ -1840,10 +1851,12 @@ function buildMeshMega(order) {
       const sMesh = _meshStickerMesh(pts, col);
       sMesh.position.copy(fc);
       const slabs0 = megaSlabOf(fc);
-      // 面心格：仅对「固定中心」标记（不参与层选择、点它拖拽视角）。
-      //  - 五魔方：恒标记（面心块互不移动，是固定中心）；
-      //  - 八面体转面 / 转角型：仅当该格 slab 全 0（真正不可动）才标记，否则它只是普通可动块。
-      const isCenter = megaCenterCells.has(s) && (faceTurnKind() === 'mega' || slabs0.every(k => k === 0));
+      // 面心格是否为「固定中心」（不参与层选择、点它拖拽视角）：
+      //  - 转面型：判定不会用抓取面自身的轴，故该面自己的轴豁免；其余轴上 slab 全 0 即不可动
+      //    （五魔方/二十面体转面的面心满足；八面体转面的面心落在相邻轴外层、是可动块，不标记）。
+      //  - 转角型：没有这个豁免，必须 slab 全 0 才算不可动（如 2 阶的中央倒三角）。
+      const ownAi = (!isVertexTurn() && MEGA_FACE_AXIS[fi]) ? MEGA_FACE_AXIS[fi].ai : -1;
+      const isCenter = megaCenterCells.has(s) && slabs0.every((k, i) => k === 0 || i === ownAi);
       if (!isCenter) {
         // 满格黑色底衬(整 cell，含缝隙)：位于彩色贴纸之后(沿法线略低)，参与选择判定，
         // 缝隙处由底衬承接 -> 点击黑缝也能转到该层，同时保留真实黑缝外观。
@@ -2708,6 +2721,7 @@ function buildMegaminx() {
       return rIn - axes[a].u.dot(vp) * MEGA_SCALE; // 顶点未缩放，需与 rIn 同尺度
     };
     delta = axisDelta(0);                       // 几何对称，取一根即可
+    if (cfg.deltaRatio) delta = rIn * cfg.deltaRatio; // 二十面体转面：几何推导切深过深会产生细屑块，改用与五魔方同比例
     tOuter = rIn;
   }
   // 每端切刀数：
@@ -3200,7 +3214,7 @@ let lastBuildWasCached = false; // 本次 buildPuzzle 是否命中缓存（供 s
 function puzzleSig() {
   if (MODE === 'mega') return 'mega:' + MEGA_ORDER + ':' + MEGA_SCHEME_NAME;
   if (MODE === 'octa') return 'octa:' + OCTA_ORDER + ':' + OCTA_TURN;
-  if (MODE === 'icosa') return 'icosa:' + ICO_ORDER;
+  if (MODE === 'icosa') return 'icosa:' + ICO_ORDER + ':' + ICO_TURN;
   if (MODE === 'pyra') return 'pyra:' + PYRA_ORDER;
   return 'cube:' + ORDER;
 }
@@ -4571,18 +4585,17 @@ document.getElementById('schemeSwitch').addEventListener('click', (e) => {
   }
 });
 
-// 八面体分支切换（转面型 / 转角型）：作废该模式缓存并重建以应用新轴类型
-document.getElementById('octaTurnSwitch').addEventListener('click', (e) => {
+// 八面体 / 二十面体分支切换（转面型 / 转角型）：作废该模式缓存并重建以应用新轴类型
+document.getElementById('polyTurnSwitch').addEventListener('click', (e) => {
   const btn = e.target.closest('.mode-btn');
   if (!btn) return;
   const name = btn.dataset.turn;
-  if ((name !== 'face' && name !== 'vertex') || name === OCTA_TURN || isRotating) return;
+  if ((name !== 'face' && name !== 'vertex') || name === turnBranchOf() || isRotating) return;
   // 分支的轴/切法/块数完全不同，同样作废本模式所有缓存，避免切回时复活残留打乱态
   clearPuzzleCacheForMode(MODE);
-  OCTA_TURN = name;
-  saveOctaTurn();
-  document.querySelectorAll('#octaTurnSwitch .mode-btn').forEach(b => b.classList.toggle('active', b === btn));
-  if (MODE === 'octa') {
+  setTurnBranch(name);
+  document.querySelectorAll('#polyTurnSwitch .mode-btn').forEach(b => b.classList.toggle('active', b === btn));
+  if (MODE === 'octa' || MODE === 'icosa') {
     buildPuzzle();   // 应用新分支并复原
     // 切换分支等同于重置：清空进度与计时（与 setMode/setOrder 一致）
     history.length = 0;
@@ -4592,6 +4605,7 @@ document.getElementById('octaTurnSwitch').addEventListener('click', (e) => {
     updateRecordBar();
     opLog.length = 0; renderOpLog();
     resetRun();
+    updateModeUI();   // 刷新提示文案等（转面/转角的拖拽方式不同）
     fitCamera();
     requestRender();
   }
@@ -4603,9 +4617,9 @@ function updateModeUI() {
   if (orderRow) orderRow.classList.remove('hidden');   // 立方体与五魔方都支持阶数切换
   const schemeRow = document.querySelector('.topbar .scheme-row');
   if (schemeRow) schemeRow.classList.toggle('hidden', MODE !== 'mega'); // 配色切换仅五魔方
-  const octaTurnRow = document.getElementById('octaTurnRow');
-  if (octaTurnRow) octaTurnRow.classList.toggle('hidden', MODE !== 'octa'); // 八面体分支选择器
-  document.querySelectorAll('#octaTurnSwitch .mode-btn').forEach(b => b.classList.toggle('active', b.dataset.turn === OCTA_TURN));
+  const polyTurnRow = document.getElementById('polyTurnRow');
+  if (polyTurnRow) polyTurnRow.classList.toggle('hidden', !(MODE === 'octa' || MODE === 'icosa')); // 八面体/二十面体分支选择器
+  document.querySelectorAll('#polyTurnSwitch .mode-btn').forEach(b => b.classList.toggle('active', b.dataset.turn === turnBranchOf()));
   const orderInput = document.getElementById('orderVal');
   if (orderInput) {
     if (MODE === 'pyra') { orderInput.min = '3'; orderInput.max = '20'; }
