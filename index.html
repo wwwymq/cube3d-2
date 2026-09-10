@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.1.1" name="app-version">
+<meta content="2.1.2" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -1785,10 +1785,15 @@ function buildMeshMega(order) {
   meshGroup.add(meshShell);
 
   const polyR = MEGA_RIN * 0.40 / MEGA_ORDER;   // 贴纸外接半径（按格尺度估算，留黑缝防重叠）
-  // 标记每个面的“面心格”(中心五边形)：cell 中心距该面所有格中心的平均位置最近者。
-  // 面心格只显示、不参与层选择(点它改为拖拽视角)，故不加入 meshStickers、不加底衬。
+  // 标记每个面的“面心格”：cell 中心距该面所有格中心的平均位置最近者。
+  // 仅当「面心块是固定块」时标记为 isCenter（不参与层选择、点它改为拖拽视角）：
+  //   - 五魔方：相邻面心落在各轴的中间层 → 面心块互不移动，是固定中心；
+  //   - 二十面体（转角型）：面心块不在任何顶点尖内 → 固定；
+  //   - 八面体（转面型）：相邻面心落在本面轴的外层 → 面心块会随相邻层转动，是可动块，
+  //     必须可抓取。否则点在面中心那一大块会被判为空白 → 误触发「转视角」。
+  const centerFixed = faceTurnKind() !== 'octa';
   const megaCenterCells = new Set();
-  {
+  if (centerFixed) {
     const byFace = new Map();
     for (const P of megaPrepared) for (const s of P.shell) {
       if (!byFace.has(s.bi)) byFace.set(s.bi, []);
