@@ -90,7 +90,7 @@
 
 <main>
   <h1>3D 魔方 / 五魔方 / 金字塔 / 八面体 / 二十面体 · 工程说明</h1>
-  <span class="ver">app-version 2.3.0</span>
+  <span class="ver">app-version 2.3.1</span>
 
   <p>本文面向维护者，描述 <code>index.html</code> 单文件应用的内部实现：渲染、五种谜题的数据模型、转动数学、拖拽判定、持久化与 App Inventor 桥接。功能/使用层面的说明见 <code>README.md</code>。</p>
 
@@ -444,6 +444,7 @@ c.userData.coords.applyMatrix4(rot); <span class="cm">// 逻辑坐标</span>
   <h2 class="sec" id="changelog">16. 版本历史</h2>
   <table>
     <tr><th>版本</th><th>要点</th></tr>
+    <tr><td><code>2.3.1</code></td><td><strong>递增 <code>COLOR_MATRIX_VER</code> 3→4</strong>：八面体/二十面体几何多轮重做后槽位排序已变，旧存档矩阵（形状可能仍相同）会在载入/切分支后被贴图，表现为「面是错乱的」；旧矩阵现一律判不兼容并复位复原态。自检确认：复原态每面单色；二十面体转面单层转动影响 10 面（自身环 + 3 相邻内圈 + 6 共享顶点角格）、其余 11 面不动。</td></tr>
     <tr><td><code>2.3.0</code></td><td><strong>二十面体新增「转面 / 转角」分支选择器</strong>：与八面体共用顶栏「类型」切换（<code>ICO_TURN</code>，持久化 <code>cube_ico_turn</code>）。转面 = 10 面心轴 120°（切深 0.764·rIn，3 阶每面 15 格 / 300 贴纸，判定走 <code>megaDetermine</code>）；转角 = 6 顶点轴 72°（默认，完整 N×N 网格）。<code>isCenter</code> 判定统一：转面型豁免自身面轴后 slab 全 0 才是固定中心，转角型须 slab 全 0。</td></tr>
     <tr><td><code>2.2.2</code></td><td><strong>修复转角型「只有一半拖拽能转动」</strong>（八面体转角 / 二十面体转角）：<code>vertexTurnDetermine</code> 层号沿用金字塔的 <code>if (k &gt;= 1)</code> 写法，而金字塔 slab 恒为正、顶点轴 slab 带符号（轴负端 k≤−1），负端拖拽层号被默认成 1 → 选错层。改为 <code>layerCoord = |k|</code>。全表面自检：二十面体 3/4 阶 540/540、960/960，八面体转角 3/4 阶 216/216、384/384（负端用例约占一半）全部通过。</td></tr>
     <tr><td><code>2.2.1</code></td><td><strong>修复八面体「类型」选择器无法切换</strong>：v2.2.0 漏挂 <code>#octaTurnSwitch</code> 点击监听，点「转角/转面」无反应。补上后：点击作废该模式缓存 → 重建 → 重置进度/计时并 <code>fitCamera</code> 重绘；已验证转角(3 轴/90°)↔转面(4 轴/120°)往返、转角下转动+撤销、分支记忆。</td></tr>
