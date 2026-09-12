@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" name="viewport">
 <title>3D 魔方（2-20 阶）</title><!-- 应用版本号：每次发布递增 -->
-<meta content="2.4.7" name="app-version">
+<meta content="2.4.8" name="app-version">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { width: 100%; height: 100%; overflow: hidden; background: #1a1a2e; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
@@ -2894,8 +2894,9 @@ function buildMegaminx() {
       else if (ak === 0) zero++;
     }
     // 偶数阶：正中心块 + 大部分轴都在中央、且不是角块的块统一涂灰（五魔方 = zero>=4，通式 axes-2）。
-    // 转角型（二十面体）没有这类「中间固定块」，不涂灰。
-    const isGrey = !vertexTurn && (MEGA_ORDER % 2 === 0) && (zero >= axes.length - 2 && outer < 3);
+    // 仅五魔方适用：八面体转面面心可动、二十面体转面（顶点轴中带选层）所有可见块均可动，
+    // 都没有「固定中心块」，涂灰会误标（v2.4.8 修复）；转角型（二十面体/八面体转角）同样不涂灰。
+    const isGrey = MODE === 'mega' && (MEGA_ORDER % 2 === 0) && (zero >= axes.length - 2 && outer < 3);
 
     const planes = [];
     for (const f of faces) planes.push({ n: f.n.clone(), d: rIn });
